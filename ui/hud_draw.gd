@@ -35,6 +35,20 @@ func _draw() -> void:
 	_text(Vector2(214, 70), "%d" % game.medkits, 16)
 	_text(Vector2(14, 104), HouseLayout.FLOOR_NAMES[p.lvl], 14, Color("d6f1ff"))
 
+	# --- coop: drużyna
+	if Net.online():
+		var y := 128.0
+		var me: Player = game.player
+		_text(Vector2(14, y), "G%d (ty)" % (me.slot + 1), 13, me.palette["shirt"].lightened(0.35))
+		for mate: Player in game.players.values():
+			if mate.is_local:
+				continue
+			y += 18.0
+			var status := "nie żyje" if mate.dead else "%d/%d · %s" % [int(mate.hp), int(mate.max_hp),
+				HouseLayout.FLOOR_NAMES[mate.lvl]]
+			_text(Vector2(14, y), "G%d  %s" % [mate.slot + 1, status], 13,
+				Color("9a9aa4") if mate.dead else mate.palette["shirt"].lightened(0.35))
+
 	# --- środek góra: faza i czas
 	var title := ""
 	var big := ""
@@ -92,16 +106,22 @@ func _draw() -> void:
 		_text(Vector2(12, vs.y - 12), "WASD ruch · E akcja · Q apteczka · Esc pauza · F11 pełny ekran · strzelanie automatyczne", 12, Color("b0b0b8"))
 	_text(Vector2(vs.x - 150, 174), "Zabici: %d" % game.kills, 14)
 
+	# --- coop: śmierć lokalnego gracza
+	if p.dead and game.phase != Game.Phase.OVER:
+		_text_c(cx, vs.y * 0.42, "NIE ŻYJESZ", 32, Color("ff5a5a"))
+		_text_c(cx, vs.y * 0.42 + 30, "Wrócisz do gry w przerwie, jeśli drużyna przetrwa falę.", 16)
+
 	# --- pauza i koniec gry
 	if game.phase == Game.Phase.OVER:
 		draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.65))
-		_text_c(cx, vs.y * 0.4, "NIE PRZETRWAŁEŚ", 36, Color("ff5a5a"))
+		_text_c(cx, vs.y * 0.4, "WSZYSCY POLEGLI" if Net.online() else "NIE PRZETRWAŁEŚ", 36, Color("ff5a5a"))
 		_text_c(cx, vs.y * 0.4 + 36, "Fala: %d    Zabici: %d" % [game.wave, game.kills], 18)
-		_text_c(cx, vs.y * 0.4 + 68, "[R] Spróbuj ponownie", 16, Color("e3c26b"))
-	elif get_tree().paused and not hud.is_shop_open():
+		var again := "[R] Spróbuj ponownie" if game.net.is_host() else "Host może zacząć od nowa"
+		_text_c(cx, vs.y * 0.4 + 68, again + "    [M] Menu", 16, Color("e3c26b"))
+	elif hud.menu_open and not hud.is_shop_open():
 		draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.5))
-		_text_c(cx, vs.y * 0.45, "PAUZA", 36)
-		_text_c(cx, vs.y * 0.45 + 32, "[Esc] wróć do gry", 16, Color("b0b0b8"))
+		_text_c(cx, vs.y * 0.45, "MENU – gra trwa dalej!" if Net.online() else "PAUZA", 36)
+		_text_c(cx, vs.y * 0.45 + 32, "[Esc] wróć do gry    [M] wyjdź do menu", 16, Color("b0b0b8"))
 
 
 func _fmt(t: float) -> String:

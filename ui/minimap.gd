@@ -69,4 +69,10 @@ func _draw() -> void:
 		draw_rect(Rect2(_to_map(en.position) - Vector2(1.5, 1.5), Vector2(3, 3)), Color(1, 0.2, 0.2, a))
 	if game.shopkeeper.present:
 		draw_rect(Rect2(_to_map(game.shopkeeper.position) - Vector2(2, 2), Vector2(5, 5)), Color("e3c26b"))
+	for mate: Player in game.players.values():
+		if mate.is_local or mate.dead:
+			continue
+		var a := 1.0 if mate.lvl == house.view_floor else 0.45
+		draw_rect(Rect2(_to_map(mate.global_position) - Vector2(2.5, 2.5), Vector2(5, 5)),
+			Color(mate.palette["shirt"].lightened(0.3), a))
 	draw_rect(Rect2(_to_map(game.player.global_position) - Vector2(2.5, 2.5), Vector2(5, 5)), Color.WHITE)

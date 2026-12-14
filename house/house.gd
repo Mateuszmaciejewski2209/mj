@@ -297,6 +297,19 @@ func add_plank(e: Entrance, hp_value: float) -> void:
 	_refresh_entrance(e)
 
 
+## Klient coopa: stan wejścia z migawki hosta.
+func set_entrance_state(e: Entrance, base_left: float, planks: Array[float]) -> void:
+	var before := e.total_hp()
+	var was_intact := e.is_intact()
+	e.base_left = base_left
+	e.plank_hp = planks
+	if e.total_hp() < before - 0.05:
+		e.last_hit = Time.get_ticks_msec() / 1000.0
+	if was_intact and not e.is_intact():
+		Game.inst.on_entrance_broken(e)
+	_refresh_entrance(e)
+
+
 func stash_changed(s: Stash) -> void:
 	_overlays[s.lvl].queue_redraw()
 

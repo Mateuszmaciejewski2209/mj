@@ -26,6 +26,10 @@ var scrap := Vector2i(1, 2)
 var lvl := 0
 var outside := true
 var alive := true
+## Identyfikator sieciowy (ten sam u hosta i klientów).
+var net_id := 0
+## Klient coopa: tylko kopia wroga z hosta, bez własnej AI.
+var puppet := false
 
 var _path: Array[Vector2i] = []
 var _path_i := 0
@@ -39,10 +43,12 @@ var _jitter := Vector2.ZERO
 var _flash := 0.0
 var _stairs_t := 0.0
 var _anim := 0.0
-var _hit_cd := 0.0
-var _face := 1.0
-var _attacking := false
+var face := 1.0
+var attacking := false
 var _splinter_cd := 0.0
+var _tp: Player = null
+var _net_pos := Vector2.ZERO
+var _doomed_t := 0.0
 
 
 func setup(k: String, wave: int) -> void:
@@ -62,28 +68,36 @@ func setup(k: String, wave: int) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if not alive:
-		return
 	var game := Game.inst
 	var house := game.house
-	var player := game.player
 	_anim += delta
 	_flash = maxf(0.0, _flash - delta)
-	_hit_cd = maxf(0.0, _hit_cd - delta)
-	_attacking = false
+	if puppet:
+		_puppet_process(delta, house)
+		return
+	if not alive:
+		return
+	attacking = false
 	outside = lvl == 0 and house.is_outside(position)
+
+	# cel: najbliższy żywy gracz (w coopie może się zmieniać)
+	if _tp == null or not is_instance_valid(_tp) or _tp.dead:
+		_tp = game.nearest_player(position, lvl)
+		_repath_cd = 0.0
+		if _tp == null:
+			queue_redraw()
+			return
+	var player := _tp
 
 	_repath_cd -= delta
 	var ptile := house.world_to_tile(player.global_position)
 	var player_moved := _goal == Goal.PLAYER and ptile != _last_player_tile and _path_i >= _path.size() - 2
 	if _repath_cd <= 0.0 or _nav_ver != house.nav_version or player_moved:
+		var np := game.nearest_player(position, lvl)
+		if np != null:
+			player = np
+			_tp = np
 		_compute_path(house, player)
-
-	if lvl == player.lvl and not player.dead:
-		var dist := position.distance_to(player.global_position)
-		if dist < radius + Player.RADIUS + 3.0 and _hit_cd <= 0.0:
-			player.take_damage(dmg)
-			_hit_cd = 0.8
 
 	if not _near_player(house, player) and _walk_path(delta, house):
 		pass
@@ -177,7 +191,7 @@ func _attack_entrance(delta: float, house: House) -> void:
 	if position.distance_to(_siege_pos) > 3.0:
 		_step_toward(_siege_pos, delta, house)
 		return
-	_attacking = true
+	attacking = true
 	house.damage_entrance(_siege, siege_dps * delta)
 	_splinter_cd -= delta
 	if _splinter_cd <= 0.0:
@@ -192,7 +206,7 @@ func _step_toward(target: Vector2, delta: float, house: House) -> void:
 		return
 	var mv := diff / dist * minf(speed * delta, dist)
 	if absf(mv.x) > 0.05:
-		_face = signf(mv.x)
+		face = signf(mv.x)
 	if _try_move(position + mv, house):
 		return
 	if _try_move(position + Vector2(mv.x, 0), house):
@@ -207,27 +221,64 @@ func _try_move(p: Vector2, house: House) -> bool:
 	return false
 
 
-func hit(amount: float, dir: Vector2) -> void:
+## Trafienie. killer = id gracza, który strzelał (dostaje złom).
+func hit(amount: float, dir: Vector2, killer := -1) -> void:
 	if not alive:
 		return
+	var game := Game.inst
 	hp -= amount
 	_flash = 0.1
-	Game.inst.popup_text(position + Vector2(0, -radius * 2.4 - 12.0), str(int(round(amount))), Color("ffd45a"))
-	_try_move(position + dir * 4.0, Game.inst.house)
+	if killer < 0 or killer == game.net.my_id():
+		game.popup_text(position + Vector2(0, -radius * 2.4 - 12.0), str(int(round(amount))), Color("ffd45a"))
+	if puppet:
+		# u klienta: zgłoś hostowi; jeśli wg nas padł, przestań w niego celować
+		game.net.request_hit(net_id, amount, dir)
+		if hp <= 0.0:
+			alive = false
+			_doomed_t = 1.0
+		return
+	_try_move(position + dir * 4.0, game.house)
 	if hp <= 0.0:
 		alive = false
-		Game.inst.on_enemy_killed(self)
+		game.on_enemy_killed(self, killer if killer >= 0 else game.net.my_id())
 		queue_free()
+
+
+## Klient: nowy stan z migawki hosta.
+func net_update(level: int, pos: Vector2, new_hp: float, is_attacking: bool, new_face: float) -> void:
+	if level != lvl or position.distance_to(pos) > 96.0:
+		position = pos
+	lvl = level
+	_net_pos = pos
+	attacking = is_attacking
+	face = new_face
+	hp = new_hp
+	if not alive and _doomed_t <= 0.0:
+		alive = true
+
+
+func _puppet_process(delta: float, house: House) -> void:
+	if _doomed_t > 0.0:
+		_doomed_t -= delta
+	position = position.lerp(_net_pos, 1.0 - exp(-12.0 * delta))
+	outside = lvl == 0 and house.is_outside(position)
+	if attacking:
+		_splinter_cd -= delta
+		if _splinter_cd <= 0.0:
+			_splinter_cd = randf_range(0.4, 0.9)
+			Game.inst.puff(position + Vector2(face * radius, -radius), Color("b07a3e"), 3)
+	visible = outside or lvl == house.view_floor
+	queue_redraw()
 
 
 func _draw() -> void:
 	var r := roundf(radius)
 	var outline := HumanoidArt.OUTLINE
 	var bob := roundf(sin(_anim * 10.0) * 1.5)
-	var lunge := roundf(sin(_anim * 18.0) * 3.0) if _attacking else 0.0
+	var lunge := roundf(sin(_anim * 18.0) * 3.0) if attacking else 0.0
 	var body := Color.WHITE if _flash > 0.0 else color
 	var dark := body.darkened(0.35)
-	var off := Vector2(lunge * _face, 0)
+	var off := Vector2(lunge * face, 0)
 	draw_rect(Rect2(-r - 1.0, 3, r * 2.0 + 2.0, 6), Color(0, 0, 0, 0.3))
 	var top := roundf(-r * 2.4) + bob
 	var rect := Rect2(Vector2(-r, top) + off, Vector2(r * 2.0, -top + 3.0))
@@ -249,11 +300,11 @@ func _draw() -> void:
 			draw_rect(Rect2(hx, top - 6.0, 4, 6), Color("e8dcc0"))
 	var es := maxf(3.0, roundf(r * 0.4))
 	var ey := top + roundf(r * 0.5)
-	var ex := roundf(_face * r * 0.25)
+	var ex := roundf(face * r * 0.25)
 	for sx in [-1.0, 1.0]:
 		var e := Rect2(off.x + ex + sx * roundf(r * 0.5) - es * 0.5, ey, es, es)
 		draw_rect(e, Color.WHITE)
-		draw_rect(Rect2(e.position.x + (es - 2.0 if _face > 0 else 0.0), e.position.y + es - 2.0, 2, 2), Color("b3202a"))
+		draw_rect(Rect2(e.position.x + (es - 2.0 if face > 0 else 0.0), e.position.y + es - 2.0, 2, 2), Color("b3202a"))
 	draw_rect(Rect2(off.x + ex - r * 0.45, ey + es + 3.0, r * 0.9, 2), outline)
 	if hp < max_hp:
 		draw_rect(Rect2(-13, top - 12.0, 26, 6), Color(0, 0, 0, 0.7))

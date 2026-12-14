@@ -7,8 +7,9 @@ extends Node2D
 var _list: Array[Dictionary] = []
 
 
-func spawn(pos: Vector2, vel: Vector2, dmg: float, lvl: int, pierce: int, life: float) -> void:
-	_list.append({"pos": pos, "prev": pos, "vel": vel, "dmg": dmg, "lvl": lvl, "pierce": pierce, "life": life, "hit": []})
+## local = false: cudzy pocisk z coopa (tylko wygląd, obrażenia liczy jego właściciel).
+func spawn(pos: Vector2, vel: Vector2, dmg: float, lvl: int, pierce: int, life: float, local := true) -> void:
+	_list.append({"pos": pos, "prev": pos, "vel": vel, "dmg": dmg, "lvl": lvl, "pierce": pierce, "life": life, "hit": [], "local": local})
 
 
 func _physics_process(delta: float) -> void:
@@ -38,7 +39,8 @@ func _physics_process(delta: float) -> void:
 				var rr: float = e.radius + 4.0
 				if np.distance_squared_to(e.position + Vector2(0, -e.radius * 1.2)) <= rr * rr:
 					hits.append(id)
-					e.hit(b["dmg"], (b["vel"] as Vector2).normalized())
+					if b["local"]:
+						e.hit(b["dmg"], (b["vel"] as Vector2).normalized())
 					if b["pierce"] <= 0:
 						dead = true
 						break

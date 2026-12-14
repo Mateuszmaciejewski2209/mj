@@ -8,6 +8,10 @@ var amount := 1
 var bonus_id := ""
 var lvl := 0
 var homing := false
+## Coop: identyfikator sieciowy i gracz, do którego łup leci (-1 = leży).
+## O tym, kto dostaje łup, decyduje host; zbiera go dopiero komputer tego gracza.
+var net_id := 0
+var target_id := -1
 
 var _from := Vector2.ZERO
 var _to := Vector2.ZERO
@@ -16,14 +20,16 @@ var _age := 0.0
 var _alive_t := 0.0
 var _fly := false
 var _vel := 0.0
+var _arrived_t := 0.0
 
 
-func setup(item: Dictionary, level: int, from: Vector2, to: Vector2, is_homing := false) -> void:
+func setup(item: Dictionary, level: int, from: Vector2, to: Vector2, target := -1) -> void:
 	kind = item["kind"]
 	amount = item.get("amount", 1)
 	bonus_id = item.get("bonus", "")
 	lvl = level
-	homing = is_homing
+	homing = target >= 0
+	target_id = target
 	_from = from
 	_to = to
 	position = from
@@ -31,30 +37,78 @@ func setup(item: Dictionary, level: int, from: Vector2, to: Vector2, is_homing :
 	_age = randf() * 3.0
 
 
+func pack() -> Array:
+	return [net_id, kind, amount, bonus_id, lvl, _from.x, _from.y, _to.x, _to.y, target_id, 1 if _fly else 0]
+
+
+static func from_pack(d: Array) -> Pickup:
+	var p := Pickup.new()
+	p.net_id = int(d[0])
+	p.setup({"kind": d[1], "amount": int(d[2]), "bonus": d[3]}, int(d[4]),
+		Vector2(d[5], d[6]), Vector2(d[7], d[8]), int(d[9]))
+	if int(d[10]) == 1:
+		p._fly = true
+		p._pop = 1.0
+		p.position = p._to
+	return p
+
+
+## Host przydziela łup graczowi (albo -1: odłóż).
+func fly_to(target: int) -> void:
+	target_id = target
+	_fly = target >= 0
+	_vel = 0.0
+
+
 func _physics_process(delta: float) -> void:
 	_age += delta
 	_alive_t += delta
 	var game := Game.inst
-	var player := game.player
 	if _pop < 1.0:
 		_pop = minf(1.0, _pop + delta / 0.35)
 		position = _from.lerp(_to, _pop) + Vector2(0, -sin(_pop * PI) * 16.0)
 	else:
 		if not _fly:
-			if homing:
+			if homing and target_id >= 0:
 				_fly = _alive_t > 0.5
-			elif player.lvl == lvl and position.distance_to(player.global_position) < player.magnet:
-				_fly = true
-		if _fly and not player.dead:
-			_vel = minf(_vel + 1000.0 * delta, 560.0)
-			var diff := player.global_position - position
-			if diff.length() < 12.0:
-				game.collect(self)
-				queue_free()
-				return
-			position += diff.normalized() * minf(_vel * delta, diff.length())
+			elif game.net.is_host():
+				_try_assign(game)
+		if _fly:
+			var target: Player = game.players.get(target_id)
+			if target == null or not is_instance_valid(target):
+				fly_to(-1)
+			elif not target.dead:
+				_vel = minf(_vel + 1000.0 * delta, 560.0)
+				var diff := target.global_position - position
+				if diff.length() < 12.0:
+					if target.is_local:
+						game.collect(self)
+						return
+					# łup cudzego gracza: czekamy, aż jego komputer potwierdzi zebranie
+					_arrived_t += delta
+					visible = false
+					if _arrived_t > 3.0:
+						game.remove_pickup(net_id)
+					return
+				position += diff.normalized() * minf(_vel * delta, diff.length())
 	visible = homing or _fly or lvl == game.house.view_floor
 	queue_redraw()
+
+
+## Host: łup leży – przyciąga go najbliższy gracz w zasięgu magnesu.
+func _try_assign(game: Game) -> void:
+	var best: Player = null
+	var best_d := INF
+	for p: Player in game.players.values():
+		if p.dead or p.lvl != lvl:
+			continue
+		var d := position.distance_to(p.global_position)
+		if d < p.magnet and d < best_d:
+			best_d = d
+			best = p
+	if best != null:
+		fly_to(best.net_id)
+		game.net.send_pickup_fly(net_id, best.net_id)
 
 
 func _draw() -> void:

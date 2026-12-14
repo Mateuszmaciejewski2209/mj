@@ -8,6 +8,15 @@ const PALETTE := {
 	"skin": Color("f2c59b"), "shirt": Color("3f6fb5"), "pants": Color("2b2f45"),
 	"hair": Color("5a3522"), "shoes": Color("3a2a22"),
 }
+## Kolory koszulek i włosów kolejnych graczy w coopie.
+const SLOT_SHIRTS := [Color("3f6fb5"), Color("b5443f"), Color("4f9a45"), Color("c9a227")]
+const SLOT_HAIR := [Color("5a3522"), Color("2a2a30"), Color("c98a3a"), Color("7a3a1a")]
+
+## Coop: id klienta GD-Sync, numer gracza (0 = host) i czy to nasza postać.
+var net_id := 0
+var slot := 0
+var is_local := true
+var palette: Dictionary = PALETTE
 
 var lvl := 0
 var max_hp := 100.0
@@ -39,11 +48,20 @@ var _hold_time := 0.0
 var _walk_t := 0.0
 var _shake := 0.0
 var _camera: Camera2D
+var _net_pos := Vector2.ZERO
+var _net_moving := false
 
 
 func _ready() -> void:
+	palette = PALETTE.duplicate()
+	palette["shirt"] = SLOT_SHIRTS[slot % SLOT_SHIRTS.size()]
+	palette["hair"] = SLOT_HAIR[slot % SLOT_HAIR.size()]
 	motion_mode = CharacterBody2D.MOTION_MODE_FLOATING
 	collision_layer = 0
+	_net_pos = position
+	if not is_local:
+		collision_mask = 0
+		return
 	collision_mask = 1 << lvl
 	var shape := CircleShape2D.new()
 	shape.radius = RADIUS
@@ -63,9 +81,14 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if not is_local:
+		_remote_process(delta)
+		return
 	if dead:
 		return
-	var dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var game := Game.inst
+	var busy := game.hud.is_shop_open() or game.hud.menu_open
+	var dir := Vector2.ZERO if busy else Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	velocity = dir * speed
 	if dir != Vector2.ZERO:
 		facing = dir
@@ -73,12 +96,78 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 	_iframes = maxf(0.0, _iframes - delta)
 	_muzzle = maxf(0.0, _muzzle - delta)
+	_check_enemy_contact()
 	_update_shooting(delta)
-	_update_interaction(delta)
-	if Input.is_action_just_pressed("use_medkit"):
-		_use_medkit()
+	if busy:
+		interact = {}
+		_reset_hold()
+	else:
+		_update_interaction(delta)
+		if Input.is_action_just_pressed("use_medkit"):
+			_use_medkit()
 	_update_shake(delta)
 	queue_redraw()
+
+
+## Obrażenia od dotyku wroga liczy właściciel postaci (u siebie, bez opóźnienia sieci).
+func _check_enemy_contact() -> void:
+	if _iframes > 0.0:
+		return
+	for e: Enemy in Game.inst.enemies_root.get_children():
+		if e.alive and e.lvl == lvl and global_position.distance_to(e.position) < e.radius + RADIUS + 3.0:
+			take_damage(e.dmg)
+			return
+
+
+# --- coop: stan postaci ----------------------------------------------------------
+
+func pack_state() -> PackedFloat32Array:
+	return PackedFloat32Array([global_position.x, global_position.y, lvl, aim_dir.x, aim_dir.y,
+		facing.x, facing.y, 1.0 if velocity.length() > 1.0 else 0.0, hp, max_hp,
+		1.0 if dead else 0.0, magnet, _muzzle])
+
+
+func apply_state(d: PackedFloat32Array) -> void:
+	if d.size() < 13:
+		return
+	var pos := Vector2(d[0], d[1])
+	var new_lvl := int(d[2])
+	if new_lvl != lvl or position.distance_to(pos) > 128.0:
+		position = pos
+	lvl = new_lvl
+	_net_pos = pos
+	aim_dir = Vector2(d[3], d[4])
+	facing = Vector2(d[5], d[6])
+	_net_moving = d[7] > 0.5
+	if d[8] < hp:
+		_iframes = 0.6
+	hp = d[8]
+	max_hp = d[9]
+	dead = d[10] > 0.5
+	magnet = d[11]
+	if d[12] > 0.0:
+		_muzzle = d[12]
+
+
+func _remote_process(delta: float) -> void:
+	position = position.lerp(_net_pos, 1.0 - exp(-14.0 * delta))
+	velocity = facing * speed if _net_moving else Vector2.ZERO
+	if _net_moving:
+		_walk_t += delta
+	_iframes = maxf(0.0, _iframes - delta)
+	_muzzle = maxf(0.0, _muzzle - delta)
+	var house := Game.inst.house
+	visible = lvl == house.view_floor or (lvl == 0 and house.is_outside(position))
+	modulate.a = 0.4 if dead else 1.0
+	queue_redraw()
+
+
+func revive(amount: float) -> void:
+	dead = false
+	hp = minf(max_hp, amount)
+	_iframes = 1.5
+	modulate.a = 1.0
+	Game.inst.popup_text(global_position + Vector2(0, -36), "Wracasz do gry!", Color("7dff8a"))
 
 
 # --- strzelanie ----------------------------------------------------------------
@@ -100,9 +189,14 @@ func _update_shooting(delta: float) -> void:
 	_fire_cd = fire_interval
 	game.use_ammo(1)
 	_muzzle = 0.06
+	var life := shoot_range / bullet_speed * 1.15
+	var shot := PackedFloat32Array([global_position.x, global_position.y, lvl, bullet_speed, life])
 	for i in projectiles:
 		var d := aim_dir.rotated((i - (projectiles - 1) * 0.5) * 0.16)
-		game.bullets.spawn(global_position + d * 8.0, d * bullet_speed, damage, lvl, pierce, shoot_range / bullet_speed * 1.15)
+		game.bullets.spawn(global_position + d * 8.0, d * bullet_speed, damage, lvl, pierce, life)
+		shot.append(d.x)
+		shot.append(d.y)
+	game.net.send_shot(shot)
 
 
 func _is_valid_target(e: Enemy) -> bool:
@@ -219,7 +313,7 @@ func _do_interaction(info: Dictionary) -> void:
 		"entrance":
 			game.place_plank(info["obj"])
 		"stash":
-			game.open_stash(info["obj"])
+			game.request_open_stash(info["obj"])
 		"shop":
 			game.hud.open_shop()
 
@@ -257,7 +351,10 @@ func take_damage(amount: float) -> void:
 	if hp <= 0.0:
 		hp = 0.0
 		dead = true
-		Game.inst.game_over()
+		modulate.a = 0.4
+		_reset_hold()
+		interact = {}
+		queue_redraw()
 
 
 func _update_shake(delta: float) -> void:
@@ -275,7 +372,12 @@ func _draw() -> void:
 	var phase := 0
 	if velocity.length() > 1.0:
 		phase = 1 if int(_walk_t * 8.0) % 2 == 0 else -1
-	HumanoidArt.draw(self, PALETTE, facing, phase, flash)
+	HumanoidArt.draw(self, palette, facing, phase, flash)
+	if Net.online():
+		var tag := "G%d" % (slot + 1)
+		var font := ThemeDB.fallback_font
+		draw_string_outline(font, Vector2(-20, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, 4, HumanoidArt.OUTLINE)
+		draw_string(font, Vector2(-20, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, palette["shirt"].lightened(0.35))
 
 	var gun := Vector2(0, -11)
 	draw_line(gun, gun + aim_dir * 15.0, HumanoidArt.OUTLINE, 5.0)

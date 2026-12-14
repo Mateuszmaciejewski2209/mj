@@ -2,12 +2,14 @@ class_name Game
 extends Node2D
 ## Główny węzeł gry: fazy (przygotowanie -> fala -> przerwa -> fala ...), zasoby,
 ## spawn wrogów, łupy. Wszystko tworzone z kodu – scena main.tscn ma tylko ten skrypt.
+## W coopie (Net) host liczy fazy, wrogów i łupy; klienci dostają ich stan z sieci.
 
 enum Phase { PREP, WAVE, BREAK, OVER }
 
 const PREP_TIME := 60.0
 const BREAK_TIME := 25.0
 const MAX_ALIVE := 140
+const REVIVE_HP := 0.5
 
 static var inst: Game
 
@@ -16,23 +18,34 @@ var time_left := PREP_TIME
 var wave := 0
 var kills := 0
 
+## Ekwipunek lokalnego gracza (w coopie każdy ma własny).
 var planks := 0
 var ammo := 60
 var scrap := 0
 var medkits := 0
 
+var net: Net
 var house: House
+## Lokalny gracz (ten, którym sterujemy).
 var player: Player
+## Wszyscy gracze: id klienta -> Player.
+var players: Dictionary = {}
 var shopkeeper: Shopkeeper
 var bullets: Bullets
 var hud: Hud
 var pickups_root: Node2D
 var enemies_root: Node2D
 var fx_root: Node2D
+## Wrogowie i łupy wg identyfikatora sieciowego (ten sam u hosta i klientów).
+var enemy_by_id: Dictionary = {}
+var pickups: Dictionary = {}
 
 var _to_spawn := 0
 var _spawn_cd := 0.0
 var _spawn_interval := 1.0
+var _next_enemy_id := 1
+var _next_pickup_id := 1
+var _net_left := 0
 
 
 func _enter_tree() -> void:
@@ -42,6 +55,9 @@ func _enter_tree() -> void:
 func _ready() -> void:
 	randomize()
 	_setup_input()
+	net = Net.new()
+	net.name = "Net"
+	add_child(net)
 	house = House.new()
 	house.name = "House"
 	add_child(house)
@@ -53,10 +69,9 @@ func _ready() -> void:
 	add_child(shopkeeper)
 	shopkeeper.leave()
 	enemies_root = _layer("Enemies")
-	player = Player.new()
-	player.name = "Player"
-	player.position = house.tile_center(house.player_start_tile)
-	add_child(player)
+	var ids := net.client_ids()
+	for i in ids.size():
+		_add_player(ids[i], i)
 	bullets = Bullets.new()
 	bullets.name = "Bullets"
 	add_child(bullets)
@@ -64,8 +79,10 @@ func _ready() -> void:
 	hud = Hud.new()
 	hud.name = "Hud"
 	add_child(hud)
-	_spawn_loose_loot(1.0)
+	if net.is_host():
+		_spawn_loose_loot(1.0)
 	hud.announce("Masz 60 sekund! Zbieraj i barykaduj.")
+	net.request_sync()
 
 
 func _layer(n: String) -> Node2D:
@@ -75,11 +92,35 @@ func _layer(n: String) -> Node2D:
 	return node
 
 
+func _add_player(id: int, slot: int) -> Player:
+	var p := Player.new()
+	p.net_id = id
+	p.slot = slot
+	p.is_local = id == net.my_id()
+	p.name = "Player%d" % slot
+	var offsets := [0, 1, -1, 2]
+	p.position = house.tile_center(house.player_start_tile + Vector2i(offsets[slot % 4], 0))
+	add_child(p)
+	players[id] = p
+	if p.is_local:
+		player = p
+	return p
+
+
 func _process(delta: float) -> void:
+	if Input.is_action_just_pressed("skip_phase") and not hud.is_shop_open():
+		if net.is_host():
+			skip_phase()
+		else:
+			net.request_skip()
+	if not net.is_host():
+		if phase == Phase.PREP or phase == Phase.BREAK:
+			time_left = maxf(0.0, time_left - delta)
+		return
 	match phase:
 		Phase.PREP:
 			time_left -= delta
-			if time_left <= 0.0 or Input.is_action_just_pressed("skip_phase"):
+			if time_left <= 0.0:
 				_start_wave()
 		Phase.WAVE:
 			_process_spawning(delta)
@@ -87,30 +128,66 @@ func _process(delta: float) -> void:
 				_start_break()
 		Phase.BREAK:
 			time_left -= delta
-			if time_left <= 0.0 or Input.is_action_just_pressed("skip_phase"):
+			if time_left <= 0.0:
 				_start_wave()
+	if phase != Phase.OVER and all_players_dead():
+		game_over()
 
 
 # --- fazy ----------------------------------------------------------------------
 
+func skip_phase() -> void:
+	if phase == Phase.PREP or phase == Phase.BREAK:
+		_start_wave()
+
+
 func _start_wave() -> void:
-	wave += 1
-	phase = Phase.WAVE
-	_to_spawn = 8 + wave * 6
-	var duration := 16.0 + wave * 4.0
+	_to_spawn = 8 + (wave + 1) * 6
+	var duration := 16.0 + (wave + 1) * 4.0
 	_spawn_interval = duration / float(_to_spawn) * 2.0
 	_spawn_cd = 1.0
-	shopkeeper.leave()
-	hud.close_shop()
-	hud.announce("FALA %d" % wave)
+	enter_phase(Phase.WAVE, wave + 1, 0.0)
+	net.send_phase(phase, wave, time_left)
 
 
 func _start_break() -> void:
-	phase = Phase.BREAK
-	time_left = BREAK_TIME
-	shopkeeper.arrive()
+	enter_phase(Phase.BREAK, wave, BREAK_TIME)
+	net.send_phase(phase, wave, time_left)
 	_spawn_loose_loot(0.5)
-	hud.announce("Fala %d przetrwana! Sklepikarz czeka na parterze." % wave)
+
+
+## Zmiana fazy po stronie każdego gracza (UI, sklepikarz, odrodzenie).
+func enter_phase(p: int, w: int, t: float, show := true) -> void:
+	if p == Phase.OVER:
+		game_over()
+		return
+	var changed := p != phase or w != wave
+	phase = p as Phase
+	wave = w
+	time_left = t
+	if not changed:
+		return
+	match phase:
+		Phase.WAVE:
+			shopkeeper.leave()
+			hud.close_shop()
+			if show:
+				hud.announce("FALA %d" % wave)
+		Phase.BREAK:
+			shopkeeper.arrive()
+			if player.dead:
+				player.revive(player.max_hp * REVIVE_HP)
+			if show:
+				hud.announce("Fala %d przetrwana! Sklepikarz czeka na parterze." % wave)
+
+
+func apply_snapshot(p: int, t: float, w: int, left: int, k: int) -> void:
+	if p != phase or w != wave:
+		enter_phase(p, w, t)
+	if p == Phase.PREP or p == Phase.BREAK:
+		time_left = t
+	_net_left = left
+	kills = k
 
 
 func game_over() -> void:
@@ -118,7 +195,17 @@ func game_over() -> void:
 		return
 	phase = Phase.OVER
 	hud.close_shop()
+	if net.is_host():
+		net.send_game_over()
 	get_tree().paused = true
+
+
+func restart() -> void:
+	if not net.is_host():
+		return
+	net.send_restart()
+	get_tree().paused = false
+	get_tree().reload_current_scene()
 
 
 func _process_spawning(delta: float) -> void:
@@ -136,9 +223,12 @@ func _process_spawning(delta: float) -> void:
 	for i in group:
 		var e := Enemy.new()
 		e.setup(_roll_enemy_kind(), wave)
+		e.net_id = _next_enemy_id
+		_next_enemy_id = _next_enemy_id % 65535 + 1
 		var p := origin + Vector2(randf_range(-20, 20), randf_range(-20, 20))
 		e.position = p.clamp(Vector2(40, 40), map - Vector2(40, 40))
 		enemies_root.add_child(e)
+		enemy_by_id[e.net_id] = e
 	_to_spawn -= group
 
 
@@ -172,11 +262,110 @@ func _roll_enemy_kind() -> String:
 	return "zwykly"
 
 
-# --- zasoby i łupy -----------------------------------------------------------
+# --- gracze ----------------------------------------------------------------------
+
+func apply_player_state(id: int, data: PackedFloat32Array) -> void:
+	if id == net.my_id():
+		return
+	var p: Player = players.get(id)
+	if p == null:
+		p = _add_player(id, players.size())
+	p.apply_state(data)
+
+
+func remove_remote_player(id: int) -> void:
+	var p: Player = players.get(id)
+	if p == null or p.is_local:
+		return
+	players.erase(id)
+	p.queue_free()
+	hud.alert("Gracz %d opuścił grę" % (p.slot + 1))
+	for pk: Pickup in pickups.values():
+		if pk.target_id == id:
+			pk.fly_to(-1)
+
+
+func all_players_dead() -> bool:
+	for p: Player in players.values():
+		if not p.dead:
+			return false
+	return not players.is_empty()
+
+
+## Najbliższy żywy gracz – ten sam poziom ma pierwszeństwo.
+func nearest_player(pos: Vector2, lvl: int) -> Player:
+	var best: Player = null
+	var best_d := INF
+	for p: Player in players.values():
+		if p.dead:
+			continue
+		var d := pos.distance_to(p.global_position) + (0.0 if p.lvl == lvl else 4000.0)
+		if d < best_d:
+			best_d = d
+			best = p
+	return best
+
+
+# --- wrogowie ------------------------------------------------------------------
 
 func enemies_left() -> int:
+	if not net.is_host():
+		return _net_left
 	return _to_spawn + enemies_root.get_child_count()
 
+
+## Klient: wróg z migawki hosta (marionetka).
+func update_puppet(id: int, kind: String, lvl: int, pos: Vector2, hp: float, attacking: bool, face: float) -> void:
+	var e: Enemy = enemy_by_id.get(id)
+	if e == null or not is_instance_valid(e):
+		e = Enemy.new()
+		e.setup(kind, maxi(wave, 1))
+		e.puppet = true
+		e.net_id = id
+		e.position = pos
+		e.lvl = lvl
+		enemies_root.add_child(e)
+		enemy_by_id[id] = e
+	e.net_update(lvl, pos, hp, attacking, face)
+
+
+func remove_puppet(id: int, killed: bool) -> void:
+	var e: Enemy = enemy_by_id.get(id)
+	enemy_by_id.erase(id)
+	if e == null or not is_instance_valid(e):
+		return
+	if killed:
+		puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
+	e.queue_free()
+
+
+func on_enemy_killed(e: Enemy, killer: int) -> void:
+	kills += 1
+	enemy_by_id.erase(e.net_id)
+	net.send_enemy_died(e.net_id)
+	puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
+	if not players.has(killer):
+		var np := nearest_player(e.position, e.lvl)
+		killer = np.net_id if np != null else net.my_id()
+	spawn_pickup({"kind": "zlom", "amount": randi_range(e.scrap.x, e.scrap.y)}, e.lvl, e.position, e.position, killer)
+	if randf() < 0.12:
+		spawn_pickup({"kind": "amunicja", "amount": 6}, e.lvl, e.position, e.position + Vector2(12, 0), killer)
+	if randf() < 0.06:
+		spawn_pickup({"kind": "deski", "amount": 1}, e.lvl, e.position, e.position + Vector2(-12, 0), killer)
+
+
+func on_entrance_broken(e: Entrance) -> void:
+	hud.alert("Wyłamali: %s!" % e.display_name())
+
+
+func enemy_on_tile(c: Vector2i, lvl: int) -> bool:
+	for e: Enemy in enemies_root.get_children():
+		if e.alive and e.lvl == lvl and house.world_to_tile(e.position) == c:
+			return true
+	return false
+
+
+# --- zasoby i łupy -----------------------------------------------------------
 
 func use_ammo(n: int) -> void:
 	ammo = maxi(0, ammo - n)
@@ -205,6 +394,7 @@ func add_resource(kind: String, amount: int, at: Vector2) -> void:
 	popup_text(at + Vector2(0, -40), "+%d %s" % [amount, label], col)
 
 
+## Łup doleciał do lokalnego gracza.
 func collect(p: Pickup) -> void:
 	if p.kind == "bonus":
 		Loot.apply_bonus(p.bonus_id, player)
@@ -213,12 +403,34 @@ func collect(p: Pickup) -> void:
 		popup_text(player.global_position + Vector2(0, -52), b["name"], Color("d9a6ff"))
 	else:
 		add_resource(p.kind, p.amount, player.global_position)
+	remove_pickup(p.net_id)
+	net.send_pickup_remove(p.net_id)
 
 
-func spawn_pickup(item: Dictionary, lvl: int, from: Vector2, to: Vector2, homing := false) -> void:
+## Host: nowy łup. target = id gracza, do którego od razu poleci (łupy z wrogów).
+func spawn_pickup(item: Dictionary, lvl: int, from: Vector2, to: Vector2, target := -1) -> void:
 	var p := Pickup.new()
-	p.setup(item, lvl, from, to, homing)
+	p.net_id = _next_pickup_id
+	_next_pickup_id += 1
+	p.setup(item, lvl, from, to, target)
 	pickups_root.add_child(p)
+	pickups[p.net_id] = p
+	net.send_pickup_spawn(p)
+
+
+func spawn_pickup_from_net(data: Array) -> void:
+	if pickups.has(int(data[0])):
+		return
+	var p := Pickup.from_pack(data)
+	pickups_root.add_child(p)
+	pickups[p.net_id] = p
+
+
+func remove_pickup(id: int) -> void:
+	var p: Pickup = pickups.get(id)
+	pickups.erase(id)
+	if p != null and is_instance_valid(p):
+		p.queue_free()
 
 
 func _spawn_loose_loot(chance: float) -> void:
@@ -228,46 +440,49 @@ func _spawn_loose_loot(chance: float) -> void:
 			spawn_pickup(Loot.roll_item(), spot["lvl"], c, c)
 
 
-func open_stash(s: Stash) -> void:
+## Gracz skończył przeszukiwać szafkę.
+func request_open_stash(s: Stash) -> void:
+	if net.is_host():
+		open_stash(s, net.my_id())
+		return
 	s.searched = true
 	house.stash_changed(s)
+	net.request_stash(house.stashes.find(s))
+
+
+## Host: otwiera szafkę i rozrzuca łupy.
+func open_stash(s: Stash, _opener: int) -> void:
+	if s.searched:
+		return
+	s.searched = true
+	house.stash_changed(s)
+	net.send_stash(house.stashes.find(s))
 	var from := house.tile_center(s.tile)
 	var spots := house.free_tiles_around(s.lvl, s.tile)
 	for item in Loot.roll_stash():
-		var to := player.global_position
+		var to := from + Vector2(randf_range(-16, 16), 24)
 		if not spots.is_empty():
 			to = house.tile_center(spots.pick_random()) + Vector2(randf_range(-8, 8), randf_range(-8, 8))
 		spawn_pickup(item, s.lvl, from, to)
 	puff(from, Color("e3c26b"), 5)
 
 
+## Gracz przybija deskę (zużywa własną deskę, barykadę liczy host).
 func place_plank(e: Entrance) -> void:
 	if planks <= 0 or not e.can_add_plank():
 		return
 	planks -= 1
-	house.add_plank(e, Entrance.PLANK_HP * player.barricade_mult)
+	var hp_value := Entrance.PLANK_HP * player.barricade_mult
+	if net.is_host():
+		apply_plank(e, hp_value)
+	else:
+		net.request_plank(house.entrances.find(e), hp_value)
+		puff(house.tile_center(e.tile), Color("b07a3e"), 4)
+
+
+func apply_plank(e: Entrance, hp_value: float) -> void:
+	house.add_plank(e, hp_value)
 	puff(house.tile_center(e.tile), Color("b07a3e"), 4)
-
-
-func on_enemy_killed(e: Enemy) -> void:
-	kills += 1
-	puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
-	spawn_pickup({"kind": "zlom", "amount": randi_range(e.scrap.x, e.scrap.y)}, e.lvl, e.position, e.position, true)
-	if randf() < 0.12:
-		spawn_pickup({"kind": "amunicja", "amount": 6}, e.lvl, e.position, e.position + Vector2(12, 0), true)
-	if randf() < 0.06:
-		spawn_pickup({"kind": "deski", "amount": 1}, e.lvl, e.position, e.position + Vector2(-12, 0), true)
-
-
-func on_entrance_broken(e: Entrance) -> void:
-	hud.alert("Wyłamali: %s!" % e.display_name())
-
-
-func enemy_on_tile(c: Vector2i, lvl: int) -> bool:
-	for e: Enemy in enemies_root.get_children():
-		if e.alive and e.lvl == lvl and house.world_to_tile(e.position) == c:
-			return true
-	return false
 
 
 # --- efekty -------------------------------------------------------------------
@@ -299,6 +514,7 @@ func _setup_input() -> void:
 	_bind("skip_phase", [KEY_ENTER, KEY_KP_ENTER])
 	_bind("pause", [KEY_ESCAPE])
 	_bind("restart", [KEY_R])
+	_bind("to_menu", [KEY_M])
 	_bind("shop_reroll", [KEY_F])
 	_bind("shop_1", [KEY_1])
 	_bind("shop_2", [KEY_2])
@@ -307,7 +523,7 @@ func _setup_input() -> void:
 	_bind("fullscreen", [KEY_F11])
 
 
-func _bind(action: StringName, keys: Array) -> void:
+static func _bind(action: StringName, keys: Array) -> void:
 	if InputMap.has_action(action):
 		return
 	InputMap.add_action(action)

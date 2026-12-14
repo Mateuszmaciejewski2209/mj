@@ -9,6 +9,8 @@ var announce_text := ""
 var announce_t := 0.0
 var alert_text := ""
 var alert_t := 0.0
+## Nakładka pauzy (w coopie bez zatrzymywania gry).
+var menu_open := false
 
 
 func _ready() -> void:
@@ -38,11 +40,23 @@ func _process(delta: float) -> void:
 	var game := Game.inst
 	if game.phase == Game.Phase.OVER:
 		if Input.is_action_just_pressed("restart"):
-			get_tree().paused = false
-			get_tree().reload_current_scene()
+			if Net.online():
+				game.restart()
+			else:
+				get_tree().paused = false
+				get_tree().reload_current_scene()
+		elif Input.is_action_just_pressed("to_menu"):
+			game.net.leave_to_menu()
 		return
 	if Input.is_action_just_pressed("pause"):
-		get_tree().paused = not get_tree().paused
+		# w coopie świat się nie zatrzymuje – tylko nakładka z menu
+		if Net.online():
+			menu_open = not menu_open
+		else:
+			get_tree().paused = not get_tree().paused
+			menu_open = get_tree().paused
+	elif menu_open and Input.is_action_just_pressed("to_menu"):
+		game.net.leave_to_menu()
 
 
 func announce(text: String) -> void:
@@ -61,12 +75,13 @@ func is_shop_open() -> bool:
 
 func open_shop() -> void:
 	_shop.open()
-	get_tree().paused = true
+	if not Net.online():
+		get_tree().paused = true
 
 
 func close_shop() -> void:
 	if not _shop.visible:
 		return
 	_shop.visible = false
-	if Game.inst.phase != Game.Phase.OVER:
+	if Game.inst.phase != Game.Phase.OVER and not Net.online():
 		get_tree().paused = false
