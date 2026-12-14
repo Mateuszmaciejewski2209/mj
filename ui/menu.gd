@@ -5,6 +5,8 @@ extends Control
 
 const GAME_SCENE := "res://game/main.tscn"
 const MAX_PLAYERS := 4
+## Klucze API GD-Sync: addons/GD-Sync/keys.cfg albo zmienne GDSYNC_PUBLIC_KEY / GDSYNC_PRIVATE_KEY.
+const KeyStore = preload("res://addons/GD-Sync/Scripts/KeyStore.gd")
 
 var _lobby_edit: LineEdit
 var _status: Label
@@ -48,8 +50,18 @@ func _ready() -> void:
 	_buttons.add_child(row)
 	_buttons.add_child(_button("Hostuj w sieci lokalnej (LAN)", _host.bind(Net.Mode.LAN)))
 	_buttons.add_child(_button("Dołącz w sieci lokalnej (LAN)", _join.bind(Net.Mode.LAN)))
-	_buttons.add_child(_button("Hostuj online", _host.bind(Net.Mode.ONLINE)))
-	_buttons.add_child(_button("Dołącz online", _join.bind(Net.Mode.ONLINE)))
+	var host_online := _button("Hostuj online", _host.bind(Net.Mode.ONLINE))
+	var join_online := _button("Dołącz online", _join.bind(Net.Mode.ONLINE))
+	_buttons.add_child(host_online)
+	_buttons.add_child(join_online)
+	if not KeyStore.has_keys():
+		host_online.disabled = true
+		join_online.disabled = true
+		var hint := _label("Online wymaga kluczy GD-Sync: uruchom tools/ustaw-klucze-gdsync.bat, potem zrestartuj Steam i Godota.",
+			13, Color("b0b0b8"))
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.custom_minimum_size = Vector2(360, 0)
+		_buttons.add_child(hint)
 
 	_status = _label(Net.menu_message, 16, Color("ffb0a0"))
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -115,6 +127,9 @@ func _join(mode: Net.Mode) -> void:
 
 
 func _connect(mode: Net.Mode) -> void:
+	if mode == Net.Mode.ONLINE and not KeyStore.has_keys():
+		_set_status("Brak kluczy GD-Sync – uruchom tools/ustaw-klucze-gdsync.bat.")
+		return
 	Net.mode = mode
 	Net.lobby_name = _lobby_edit.text.strip_edges()
 	if Net.lobby_name.length() < 3:

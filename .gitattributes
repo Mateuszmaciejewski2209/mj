@@ -1,2 +1,6 @@
 # Normalize EOL for all files that Git considers text files.
 * text=auto eol=lf
+
+# skrypty Windows muszą mieć końce linii CRLF
+*.bat text eol=crlf
+*.ps1 text eol=crlf

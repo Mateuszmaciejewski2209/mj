@@ -27,7 +27,14 @@ Później podmieniamy je na sprite'y i TileMapLayer.
 
 ## Coop (GD-Sync, do 4 graczy)
 - Start gry pokazuje menu: **Graj sam**, **Hostuj / Dołącz w LAN** (bez kont i kluczy), **Hostuj / Dołącz online**.
-- Online wymaga kluczy API z gd-sync.com, wpisanych w edytorze: Projekt → Narzędzia → GD-Sync.
+- Online wymaga kluczy API z gd-sync.com (konto, potem klucz w panelu). Obaj gracze muszą mieć **te same** klucze.
+  - Ustawienie: dwuklik `tools/ustaw-klucze-gdsync.bat`, wklej Public i Private Key. Skrypt zapisze je
+    w zmiennych środowiskowych `GDSYNC_PUBLIC_KEY` / `GDSYNC_PRIVATE_KEY`. Potem zamknij całkowicie Steam i Godota.
+  - Nie wpisuj kluczy w Projekt → Narzędzia → GD-Sync: to tworzy `addons/GD-Sync/keys.cfg`, który ma pierwszeństwo
+    (plik jest w `.gitignore`, ale lepiej trzymać klucze w jednym miejscu).
+  - Kluczy nie wrzucamy do repo ani na czat – przekazujcie je np. przez menedżer haseł.
+  - Przy eksporcie gry plugin sam wbuduje klucze ze zmiennych środowiskowych komputera, który eksportuje.
+  - Bez kluczy przyciski online w menu są nieaktywne.
 - Obaj gracze wpisują tę samą nazwę lobby. Host klika **Start gry**.
 - Zasady: host liczy wrogów, fale, barykady i szafki. Każdy ma własny ekwipunek i zbiera swoje łupy.
   Kto zginie, wraca w przerwie z połową HP. Gra kończy się, gdy padną wszyscy.
