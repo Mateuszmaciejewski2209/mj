@@ -10,7 +10,6 @@ enum Mode { SOLO, LAN, ONLINE }
 
 const SNAPSHOT_RATE := 15.0
 const STATE_RATE := 20.0
-const KINDS := ["zwykly", "szybki", "taran"]
 
 ## Ustawiane przez menu, przetrwają przeładowanie sceny.
 static var mode: Mode = Mode.SOLO
@@ -349,7 +348,8 @@ func rpc_req_sync() -> void:
 
 
 # --- pakowanie stanu -----------------------------------------------------------
-# Wróg: id u16, rodzaj u8, piętro u8, flagi u8, x u16, y u16, hp*10 u16 = 11 bajtów.
+# Wróg: id u16, rodzaj u8 (EnemyTypes.IDS), piętro u8, flagi u8 (atak, kierunek, umiejętność),
+# x u16, y u16, hp u16 (zaokrąglone w górę) = 11 bajtów.
 
 func _pack_enemies(game: Game) -> PackedByteArray:
 	var list := game.enemies_root.get_children()
@@ -360,12 +360,12 @@ func _pack_enemies(game: Game) -> PackedByteArray:
 		if not e.alive:
 			continue
 		b.encode_u16(o, e.net_id & 0xFFFF)
-		b.encode_u8(o + 2, KINDS.find(e.kind))
+		b.encode_u8(o + 2, EnemyTypes.IDS.find(e.kind))
 		b.encode_u8(o + 3, e.lvl)
-		b.encode_u8(o + 4, (1 if e.attacking else 0) | (2 if e.face > 0.0 else 0))
+		b.encode_u8(o + 4, (1 if e.attacking else 0) | (2 if e.face > 0.0 else 0) | (4 if e.ability else 0))
 		b.encode_u16(o + 5, clampi(int(e.position.x), 0, 65535))
 		b.encode_u16(o + 7, clampi(int(e.position.y), 0, 65535))
-		b.encode_u16(o + 9, clampi(int(e.hp * 10.0), 0, 65535))
+		b.encode_u16(o + 9, clampi(ceili(e.hp), 0, 65535))
 		o += 11
 	b.resize(o)
 	return b
@@ -378,9 +378,9 @@ func _apply_enemies(game: Game, b: PackedByteArray) -> void:
 		var id := b.decode_u16(o)
 		seen[id] = true
 		var flags := b.decode_u8(o + 4)
-		game.update_puppet(id, KINDS[b.decode_u8(o + 2)], b.decode_u8(o + 3),
-			Vector2(b.decode_u16(o + 5), b.decode_u16(o + 7)), b.decode_u16(o + 9) / 10.0,
-			flags & 1 != 0, 1.0 if flags & 2 != 0 else -1.0)
+		game.update_puppet(id, EnemyTypes.IDS[b.decode_u8(o + 2)], b.decode_u8(o + 3),
+			Vector2(b.decode_u16(o + 5), b.decode_u16(o + 7)), float(b.decode_u16(o + 9)),
+			flags & 1 != 0, 1.0 if flags & 2 != 0 else -1.0, flags & 4 != 0)
 		o += 11
 	for id in game.enemy_by_id.keys():
 		if not seen.has(id):

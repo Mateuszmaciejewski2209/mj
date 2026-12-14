@@ -1,20 +1,12 @@
 class_name Enemy
 extends Node2D
-## Wróg. Szuka drogi do gracza (A* po kaflach). Gdy dom jest zamknięty, wybiera
-## najbliższe okno/drzwi i niszczy barykadę. W środku chodzi też po schodach.
-
-const TYPES := {
-	"zwykly": {"hp": 24.0, "speed": 88.0, "dmg": 10.0, "siege": 6.0, "radius": 10.0,
-		"color": Color("6f9b4a"), "scrap": Vector2i(1, 2)},
-	"szybki": {"hp": 12.0, "speed": 144.0, "dmg": 6.0, "siege": 3.0, "radius": 8.0,
-		"color": Color("d9a441"), "scrap": Vector2i(1, 2)},
-	"taran": {"hp": 90.0, "speed": 60.0, "dmg": 20.0, "siege": 22.0, "radius": 14.0,
-		"color": Color("8e3b46"), "scrap": Vector2i(4, 7)},
-}
+## Zwykły wróg (lekki / średni / ciężki – statystyki w EnemyTypes). Szuka drogi do gracza
+## (A* po kaflach). Gdy dom jest zamknięty, wybiera najbliższe okno/drzwi i niszczy barykadę.
+## W środku chodzi też po schodach. Bossowie (Boss) dziedziczą po tej klasie.
 
 enum Goal { NONE, PLAYER, STAIRS, SIEGE }
 
-var kind := "zwykly"
+var kind := "medium"
 var max_hp := 24.0
 var hp := 24.0
 var speed := 34.0
@@ -49,13 +41,14 @@ var _splinter_cd := 0.0
 var _tp: Player = null
 var _net_pos := Vector2.ZERO
 var _doomed_t := 0.0
+## Umiejętność w toku (zamach do szarży, wypuszczanie roju) – widać ją też u klientów.
+var ability := false
 
 
-func setup(k: String, wave: int) -> void:
+func setup(k: String, wave: int, players := 1) -> void:
 	kind = k
-	var d: Dictionary = TYPES[k]
-	var mult := 1.0 + 0.12 * (wave - 1)
-	max_hp = d["hp"] * mult
+	var d: Dictionary = EnemyTypes.data(k)
+	max_hp = d["hp"] * EnemyTypes.hp_mult(k, wave, players)
 	hp = max_hp
 	speed = d["speed"] * randf_range(0.9, 1.1)
 	dmg = d["dmg"]
@@ -99,7 +92,10 @@ func _physics_process(delta: float) -> void:
 			_tp = np
 		_compute_path(house, player)
 
-	if not _near_player(house, player) and _walk_path(delta, house):
+	ability = false
+	if _ability(delta, game, player, house):
+		pass
+	elif not _near_player(house, player) and _walk_path(delta, house):
 		pass
 	else:
 		match _goal:
@@ -112,6 +108,15 @@ func _physics_process(delta: float) -> void:
 
 	visible = outside or lvl == house.view_floor
 	queue_redraw()
+
+
+func is_boss() -> bool:
+	return false
+
+
+## Umiejętność specjalna (host). Zwraca true, jeśli w tej klatce zastępuje zwykły ruch.
+func _ability(_delta: float, _game: Game, _player: Player, _house: House) -> bool:
+	return false
 
 
 func _near_player(house: House, player: Player) -> bool:
@@ -245,12 +250,13 @@ func hit(amount: float, dir: Vector2, killer := -1) -> void:
 
 
 ## Klient: nowy stan z migawki hosta.
-func net_update(level: int, pos: Vector2, new_hp: float, is_attacking: bool, new_face: float) -> void:
+func net_update(level: int, pos: Vector2, new_hp: float, is_attacking: bool, new_face: float, in_ability := false) -> void:
 	if level != lvl or position.distance_to(pos) > 96.0:
 		position = pos
 	lvl = level
 	_net_pos = pos
 	attacking = is_attacking
+	ability = in_ability
 	face = new_face
 	hp = new_hp
 	if not alive and _doomed_t <= 0.0:
@@ -294,7 +300,7 @@ func _draw() -> void:
 	draw_rect(Rect2(rect.position.x, rect.position.y, rect.size.x, 2), body.lightened(0.2))
 	draw_rect(Rect2(rect.position.x, rect.end.y - 5.0, rect.size.x, 5), dark)
 	draw_rect(Rect2(rect.position.x + r - 1.0, rect.end.y - 5.0, 2, 5), outline)
-	if kind == "taran":
+	if kind == "heavy":
 		for hx in [rect.position.x + 1.0, rect.end.x - 5.0]:
 			draw_rect(Rect2(hx - 1.0, top - 7.0, 6, 8), outline)
 			draw_rect(Rect2(hx, top - 6.0, 4, 6), Color("e8dcc0"))
@@ -306,6 +312,6 @@ func _draw() -> void:
 		draw_rect(e, Color.WHITE)
 		draw_rect(Rect2(e.position.x + (es - 2.0 if face > 0 else 0.0), e.position.y + es - 2.0, 2, 2), Color("b3202a"))
 	draw_rect(Rect2(off.x + ex - r * 0.45, ey + es + 3.0, r * 0.9, 2), outline)
-	if hp < max_hp:
+	if hp < max_hp and not is_boss():
 		draw_rect(Rect2(-13, top - 12.0, 26, 6), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(-11, top - 10.0, 22.0 * hp / max_hp, 2), Color("e04848"))

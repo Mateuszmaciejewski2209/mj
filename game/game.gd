@@ -41,6 +41,8 @@ var enemy_by_id: Dictionary = {}
 var pickups: Dictionary = {}
 
 var _to_spawn := 0
+## Boss, który ma jeszcze wejść w tej fali ("" = brak).
+var _boss_pending := ""
 var _spawn_cd := 0.0
 var _spawn_interval := 1.0
 var _next_enemy_id := 1
@@ -124,7 +126,7 @@ func _process(delta: float) -> void:
 				_start_wave()
 		Phase.WAVE:
 			_process_spawning(delta)
-			if _to_spawn <= 0 and enemies_root.get_child_count() == 0:
+			if _to_spawn <= 0 and _boss_pending == "" and enemies_root.get_child_count() == 0:
 				_start_break()
 		Phase.BREAK:
 			time_left -= delta
@@ -142,8 +144,13 @@ func skip_phase() -> void:
 
 
 func _start_wave() -> void:
-	_to_spawn = 8 + (wave + 1) * 6
-	var duration := 16.0 + (wave + 1) * 4.0
+	var next := wave + 1
+	_to_spawn = 8 + next * 6
+	_boss_pending = EnemyTypes.boss_for_wave(next)
+	if _boss_pending != "":
+		# fala z bossem: mniej zwykłych wrogów, boss wchodzi pierwszy
+		_to_spawn = int(_to_spawn * 0.6)
+	var duration := 16.0 + next * 4.0
 	_spawn_interval = duration / float(_to_spawn) * 2.0
 	_spawn_cd = 1.0
 	enter_phase(Phase.WAVE, wave + 1, 0.0)
@@ -171,7 +178,10 @@ func enter_phase(p: int, w: int, t: float, show := true) -> void:
 		Phase.WAVE:
 			shopkeeper.leave()
 			hud.close_shop()
-			if show:
+			var boss := EnemyTypes.boss_for_wave(wave)
+			if show and boss != "":
+				hud.announce("FALA %d – BOSS: %s!" % [wave, EnemyTypes.display_name(boss)])
+			elif show:
 				hud.announce("FALA %d" % wave)
 		Phase.BREAK:
 			shopkeeper.arrive()
@@ -209,27 +219,47 @@ func restart() -> void:
 
 
 func _process_spawning(delta: float) -> void:
-	if _to_spawn <= 0:
+	if _to_spawn <= 0 and _boss_pending == "":
 		return
 	_spawn_cd -= delta
 	if _spawn_cd > 0.0:
 		return
 	_spawn_cd = _spawn_interval * randf_range(0.7, 1.3)
+	var map := house.map_size_px()
+	if _boss_pending != "":
+		spawn_enemy(_boss_pending, _random_edge_point())
+		hud.alert("%s nadchodzi!" % EnemyTypes.display_name(_boss_pending))
+		_boss_pending = ""
+		return
 	if enemies_root.get_child_count() >= MAX_ALIVE:
 		return
 	var group := mini(_to_spawn, randi_range(1, 3))
 	var origin := _random_edge_point()
-	var map := house.map_size_px()
 	for i in group:
-		var e := Enemy.new()
-		e.setup(_roll_enemy_kind(), wave)
-		e.net_id = _next_enemy_id
-		_next_enemy_id = _next_enemy_id % 65535 + 1
 		var p := origin + Vector2(randf_range(-20, 20), randf_range(-20, 20))
-		e.position = p.clamp(Vector2(40, 40), map - Vector2(40, 40))
-		enemies_root.add_child(e)
-		enemy_by_id[e.net_id] = e
+		spawn_enemy(EnemyTypes.roll_normal(wave), p.clamp(Vector2(40, 40), map - Vector2(40, 40)))
 	_to_spawn -= group
+
+
+## Host: nowy wróg (zwykły albo boss) w podanym miejscu.
+func spawn_enemy(kind: String, pos: Vector2, lvl := 0) -> Enemy:
+	var e := EnemyTypes.create(kind)
+	e.setup(kind, maxi(wave, 1), players.size())
+	e.net_id = _next_enemy_id
+	_next_enemy_id = _next_enemy_id % 65535 + 1
+	e.position = pos
+	e.lvl = lvl
+	enemies_root.add_child(e)
+	enemy_by_id[e.net_id] = e
+	return e
+
+
+## Żywy boss (do paska HP w HUD) albo null.
+func current_boss() -> Enemy:
+	for e: Enemy in enemies_root.get_children():
+		if e.alive and e.is_boss():
+			return e
+	return null
 
 
 func _random_edge_point() -> Vector2:
@@ -243,23 +273,6 @@ func _random_edge_point() -> Vector2:
 		2:
 			return Vector2(m, randf_range(m, map.y - m))
 	return Vector2(map.x - m, randf_range(m, map.y - m))
-
-
-func _roll_enemy_kind() -> String:
-	var pool := [["zwykly", 1.0]]
-	if wave >= 2:
-		pool.append(["szybki", 0.25 + 0.05 * wave])
-	if wave >= 3:
-		pool.append(["taran", 0.08 + 0.03 * wave])
-	var total := 0.0
-	for p in pool:
-		total += p[1]
-	var r := randf() * total
-	for p in pool:
-		r -= p[1]
-		if r <= 0.0:
-			return p[0]
-	return "zwykly"
 
 
 # --- gracze ----------------------------------------------------------------------
@@ -311,22 +324,25 @@ func nearest_player(pos: Vector2, lvl: int) -> Player:
 func enemies_left() -> int:
 	if not net.is_host():
 		return _net_left
-	return _to_spawn + enemies_root.get_child_count()
+	return _to_spawn + (1 if _boss_pending != "" else 0) + enemies_root.get_child_count()
 
 
 ## Klient: wróg z migawki hosta (marionetka).
-func update_puppet(id: int, kind: String, lvl: int, pos: Vector2, hp: float, attacking: bool, face: float) -> void:
+func update_puppet(id: int, kind: String, lvl: int, pos: Vector2, hp: float, attacking: bool, face: float,
+		in_ability := false) -> void:
 	var e: Enemy = enemy_by_id.get(id)
 	if e == null or not is_instance_valid(e):
-		e = Enemy.new()
-		e.setup(kind, maxi(wave, 1))
+		e = EnemyTypes.create(kind)
+		e.setup(kind, maxi(wave, 1), players.size())
 		e.puppet = true
 		e.net_id = id
 		e.position = pos
 		e.lvl = lvl
 		enemies_root.add_child(e)
 		enemy_by_id[id] = e
-	e.net_update(lvl, pos, hp, attacking, face)
+		if e.is_boss():
+			hud.alert("%s nadchodzi!" % EnemyTypes.display_name(kind))
+	e.net_update(lvl, pos, hp, attacking, face, in_ability)
 
 
 func remove_puppet(id: int, killed: bool) -> void:
@@ -336,6 +352,8 @@ func remove_puppet(id: int, killed: bool) -> void:
 		return
 	if killed:
 		puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
+		if e.is_boss():
+			hud.announce("%s pokonany!" % EnemyTypes.display_name(e.kind))
 	e.queue_free()
 
 
@@ -347,11 +365,29 @@ func on_enemy_killed(e: Enemy, killer: int) -> void:
 	if not players.has(killer):
 		var np := nearest_player(e.position, e.lvl)
 		killer = np.net_id if np != null else net.my_id()
+	if e.is_boss():
+		_drop_boss_loot(e, killer)
+		return
 	spawn_pickup({"kind": "zlom", "amount": randi_range(e.scrap.x, e.scrap.y)}, e.lvl, e.position, e.position, killer)
 	if randf() < 0.12:
 		spawn_pickup({"kind": "amunicja", "amount": 6}, e.lvl, e.position, e.position + Vector2(12, 0), killer)
 	if randf() < 0.06:
 		spawn_pickup({"kind": "deski", "amount": 1}, e.lvl, e.position, e.position + Vector2(-12, 0), killer)
+
+
+## Łupy po bossie: złom dla zabójcy, a na ziemi bonus, apteczka, deski i naboje dla każdego.
+func _drop_boss_loot(e: Enemy, killer: int) -> void:
+	hud.announce("%s pokonany!" % EnemyTypes.display_name(e.kind))
+	spawn_pickup({"kind": "zlom", "amount": randi_range(e.scrap.x, e.scrap.y)}, e.lvl, e.position, e.position, killer)
+	var drops := [
+		{"kind": "bonus", "amount": 1, "bonus": Loot.BONUSES.keys().pick_random()},
+		{"kind": "apteczka", "amount": 1},
+		{"kind": "deski", "amount": 3},
+		{"kind": "amunicja", "amount": 24},
+	]
+	for i in drops.size():
+		var to: Vector2 = e.position + Vector2.from_angle(TAU * i / drops.size()) * 40.0
+		spawn_pickup(drops[i], e.lvl, e.position, to)
 
 
 func on_entrance_broken(e: Entrance) -> void:

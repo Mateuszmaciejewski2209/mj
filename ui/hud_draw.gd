@@ -88,10 +88,23 @@ func _draw() -> void:
 	if hud.alert_t > 0.0:
 		_text_c(cx, 120, hud.alert_text, 18, Color(1, 0.35, 0.3, minf(1.0, hud.alert_t)))
 
+	# --- pasek HP bossa
+	var boss := game.current_boss()
+	if boss != null:
+		var bw := 360.0
+		var bar := Rect2(cx - bw * 0.5, 148, bw, 12)
+		_text_c(cx, 142, EnemyTypes.display_name(boss.kind).to_upper(), 14, Color("ff9a8a"))
+		draw_rect(bar.grow(2.0), HumanoidArt.OUTLINE)
+		draw_rect(bar, Color(0.2, 0.05, 0.08, 0.9))
+		var fill := bar
+		fill.size.x = bw * clampf(boss.hp / boss.max_hp, 0.0, 1.0)
+		draw_rect(fill, Color("d8344a"))
+		draw_rect(Rect2(fill.position, Vector2(fill.size.x, 3)), Color("ff7a86"))
+
 	# --- zapowiedzi na środku ekranu
 	if hud.announce_t > 0.0:
 		var a := minf(1.0, hud.announce_t)
-		_text_c(cx, vs.y * 0.33, hud.announce_text, 24, Color(1, 1, 1, a))
+		_text_c(cx, vs.y * (0.42 if boss != null else 0.33), hud.announce_text, 24, Color(1, 1, 1, a))
 
 	# --- dół: interakcja, brak amunicji, sterowanie
 	if not p.interact.is_empty():
