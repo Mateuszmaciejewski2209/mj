@@ -1,0 +1,260 @@
+class_name Enemy
+extends Node2D
+## Wróg. Szuka drogi do gracza (A* po kaflach). Gdy dom jest zamknięty, wybiera
+## najbliższe okno/drzwi i niszczy barykadę. W środku chodzi też po schodach.
+
+const TYPES := {
+	"zwykly": {"hp": 24.0, "speed": 88.0, "dmg": 10.0, "siege": 6.0, "radius": 10.0,
+		"color": Color("6f9b4a"), "scrap": Vector2i(1, 2)},
+	"szybki": {"hp": 12.0, "speed": 144.0, "dmg": 6.0, "siege": 3.0, "radius": 8.0,
+		"color": Color("d9a441"), "scrap": Vector2i(1, 2)},
+	"taran": {"hp": 90.0, "speed": 60.0, "dmg": 20.0, "siege": 22.0, "radius": 14.0,
+		"color": Color("8e3b46"), "scrap": Vector2i(4, 7)},
+}
+
+enum Goal { NONE, PLAYER, STAIRS, SIEGE }
+
+var kind := "zwykly"
+var max_hp := 24.0
+var hp := 24.0
+var speed := 34.0
+var dmg := 10.0
+var siege_dps := 6.0
+var radius := 5.0
+var color := Color.WHITE
+var scrap := Vector2i(1, 2)
+var lvl := 0
+var outside := true
+var alive := true
+
+var _path: Array[Vector2i] = []
+var _path_i := 0
+var _goal: Goal = Goal.NONE
+var _siege: Entrance = null
+var _siege_pos := Vector2.ZERO
+var _repath_cd := 0.0
+var _nav_ver := -1
+var _last_player_tile := Vector2i(-999, -999)
+var _jitter := Vector2.ZERO
+var _flash := 0.0
+var _stairs_t := 0.0
+var _anim := 0.0
+var _hit_cd := 0.0
+var _face := 1.0
+var _attacking := false
+var _splinter_cd := 0.0
+
+
+func setup(k: String, wave: int) -> void:
+	kind = k
+	var d: Dictionary = TYPES[k]
+	var mult := 1.0 + 0.12 * (wave - 1)
+	max_hp = d["hp"] * mult
+	hp = max_hp
+	speed = d["speed"] * randf_range(0.9, 1.1)
+	dmg = d["dmg"]
+	siege_dps = d["siege"]
+	radius = d["radius"]
+	color = d["color"]
+	scrap = d["scrap"]
+	_jitter = Vector2(randf_range(-8, 8), randf_range(-8, 8))
+	_anim = randf() * 10.0
+
+
+func _physics_process(delta: float) -> void:
+	if not alive:
+		return
+	var game := Game.inst
+	var house := game.house
+	var player := game.player
+	_anim += delta
+	_flash = maxf(0.0, _flash - delta)
+	_hit_cd = maxf(0.0, _hit_cd - delta)
+	_attacking = false
+	outside = lvl == 0 and house.is_outside(position)
+
+	_repath_cd -= delta
+	var ptile := house.world_to_tile(player.global_position)
+	var player_moved := _goal == Goal.PLAYER and ptile != _last_player_tile and _path_i >= _path.size() - 2
+	if _repath_cd <= 0.0 or _nav_ver != house.nav_version or player_moved:
+		_compute_path(house, player)
+
+	if lvl == player.lvl and not player.dead:
+		var dist := position.distance_to(player.global_position)
+		if dist < radius + Player.RADIUS + 3.0 and _hit_cd <= 0.0:
+			player.take_damage(dmg)
+			_hit_cd = 0.8
+
+	if not _near_player(house, player) and _walk_path(delta, house):
+		pass
+	else:
+		match _goal:
+			Goal.PLAYER:
+				_step_toward(player.global_position, delta, house)
+			Goal.STAIRS:
+				_use_stairs(delta, player)
+			Goal.SIEGE:
+				_attack_entrance(delta, house)
+
+	visible = outside or lvl == house.view_floor
+	queue_redraw()
+
+
+func _near_player(house: House, player: Player) -> bool:
+	if _goal != Goal.PLAYER or lvl != player.lvl:
+		return false
+	var a := house.world_to_tile(position)
+	var b := house.world_to_tile(player.global_position)
+	return absi(a.x - b.x) <= 1 and absi(a.y - b.y) <= 1
+
+
+func _compute_path(house: House, player: Player) -> void:
+	_repath_cd = randf_range(0.5, 0.9)
+	_nav_ver = house.nav_version
+	_last_player_tile = house.world_to_tile(player.global_position)
+	var my := house.world_to_tile(position)
+	var path: Array[Vector2i] = []
+	var sealed_out := lvl == 0 and outside and house.is_sealed()
+	var e: Entrance = null
+	if lvl == 0 and outside:
+		e = _siege if _siege != null and _siege.is_intact() else house.pick_siege_entrance(position)
+	if not sealed_out:
+		if lvl == player.lvl:
+			_goal = Goal.PLAYER
+			path = house.find_path(lvl, my, _last_player_tile)
+		else:
+			_goal = Goal.STAIRS
+			path = house.find_path(lvl, my, house.nearest_stairs(lvl, position))
+		# Otwarte wejście jest daleko? Lepiej wyłamać najbliższą barykadę.
+		if e != null and not path.is_empty():
+			var to_entrance := position.distance_to(house.tile_center(e.outside_tile)) / House.TILE
+			if path.size() > to_entrance * 1.5 + 14.0:
+				path.clear()
+	if path.is_empty() and lvl == 0:
+		if e == null:
+			e = _siege if _siege != null and _siege.is_intact() else house.pick_siege_entrance(position)
+		if e != null:
+			if e != _siege:
+				var oc := house.tile_center(e.outside_tile)
+				var along := (house.tile_center(e.tile) - oc).normalized()
+				_siege_pos = oc + along * 6.0 + Vector2(-along.y, along.x) * randf_range(-10.0, 10.0)
+			_siege = e
+			_goal = Goal.SIEGE
+			path = house.find_path(0, my, e.outside_tile)
+	if path.is_empty() and _goal != Goal.SIEGE:
+		_goal = Goal.NONE
+	if _goal != Goal.SIEGE:
+		_siege = null
+	_path = path
+	_path_i = 1 if path.size() > 1 else path.size()
+
+
+func _walk_path(delta: float, house: House) -> bool:
+	while _path_i < _path.size():
+		var target := house.tile_center(_path[_path_i]) + _jitter
+		if position.distance_to(target) <= 3.0:
+			_path_i += 1
+			continue
+		_step_toward(target, delta, house)
+		return true
+	return false
+
+
+func _use_stairs(delta: float, player: Player) -> void:
+	_stairs_t += delta
+	if _stairs_t < 0.35:
+		return
+	_stairs_t = 0.0
+	if player.lvl != lvl:
+		lvl += signi(player.lvl - lvl)
+	_repath_cd = 0.0
+
+
+func _attack_entrance(delta: float, house: House) -> void:
+	if _siege == null or not _siege.is_intact():
+		_repath_cd = 0.0
+		return
+	if position.distance_to(_siege_pos) > 3.0:
+		_step_toward(_siege_pos, delta, house)
+		return
+	_attacking = true
+	house.damage_entrance(_siege, siege_dps * delta)
+	_splinter_cd -= delta
+	if _splinter_cd <= 0.0:
+		_splinter_cd = randf_range(0.4, 0.9)
+		Game.inst.puff(house.tile_center(_siege.tile), Color("b07a3e"), 3)
+
+
+func _step_toward(target: Vector2, delta: float, house: House) -> void:
+	var diff := target - position
+	var dist := diff.length()
+	if dist < 0.01:
+		return
+	var mv := diff / dist * minf(speed * delta, dist)
+	if absf(mv.x) > 0.05:
+		_face = signf(mv.x)
+	if _try_move(position + mv, house):
+		return
+	if _try_move(position + Vector2(mv.x, 0), house):
+		return
+	_try_move(position + Vector2(0, mv.y), house)
+
+
+func _try_move(p: Vector2, house: House) -> bool:
+	if house.enemy_can_stand(lvl, p):
+		position = p
+		return true
+	return false
+
+
+func hit(amount: float, dir: Vector2) -> void:
+	if not alive:
+		return
+	hp -= amount
+	_flash = 0.1
+	Game.inst.popup_text(position + Vector2(0, -radius * 2.4 - 12.0), str(int(round(amount))), Color("ffd45a"))
+	_try_move(position + dir * 4.0, Game.inst.house)
+	if hp <= 0.0:
+		alive = false
+		Game.inst.on_enemy_killed(self)
+		queue_free()
+
+
+func _draw() -> void:
+	var r := roundf(radius)
+	var outline := HumanoidArt.OUTLINE
+	var bob := roundf(sin(_anim * 10.0) * 1.5)
+	var lunge := roundf(sin(_anim * 18.0) * 3.0) if _attacking else 0.0
+	var body := Color.WHITE if _flash > 0.0 else color
+	var dark := body.darkened(0.35)
+	var off := Vector2(lunge * _face, 0)
+	draw_rect(Rect2(-r - 1.0, 3, r * 2.0 + 2.0, 6), Color(0, 0, 0, 0.3))
+	var top := roundf(-r * 2.4) + bob
+	var rect := Rect2(Vector2(-r, top) + off, Vector2(r * 2.0, -top + 3.0))
+	var arm_y := top + r + 2.0
+	var arm_l := Rect2(rect.position.x - 4.0, arm_y, 4, r)
+	var arm_r := Rect2(rect.end.x, arm_y, 4, r)
+	for a in [arm_l, arm_r]:
+		draw_rect(a.grow(1.0), outline)
+		draw_rect(a, dark)
+	draw_rect(rect.grow(1.0), outline)
+	draw_rect(rect, body)
+	draw_rect(Rect2(rect.position.x + r * 1.3, rect.position.y, r * 0.7, rect.size.y), body.darkened(0.15))
+	draw_rect(Rect2(rect.position.x, rect.position.y, rect.size.x, 2), body.lightened(0.2))
+	draw_rect(Rect2(rect.position.x, rect.end.y - 5.0, rect.size.x, 5), dark)
+	draw_rect(Rect2(rect.position.x + r - 1.0, rect.end.y - 5.0, 2, 5), outline)
+	if kind == "taran":
+		for hx in [rect.position.x + 1.0, rect.end.x - 5.0]:
+			draw_rect(Rect2(hx - 1.0, top - 7.0, 6, 8), outline)
+			draw_rect(Rect2(hx, top - 6.0, 4, 6), Color("e8dcc0"))
+	var es := maxf(3.0, roundf(r * 0.4))
+	var ey := top + roundf(r * 0.5)
+	var ex := roundf(_face * r * 0.25)
+	for sx in [-1.0, 1.0]:
+		var e := Rect2(off.x + ex + sx * roundf(r * 0.5) - es * 0.5, ey, es, es)
+		draw_rect(e, Color.WHITE)
+		draw_rect(Rect2(e.position.x + (es - 2.0 if _face > 0 else 0.0), e.position.y + es - 2.0, 2, 2), Color("b3202a"))
+	draw_rect(Rect2(off.x + ex - r * 0.45, ey + es + 3.0, r * 0.9, 2), outline)
+	if hp < max_hp:
+		draw_rect(Rect2(-13, top - 12.0, 26, 6), Color(0, 0, 0, 0.7))
+		draw_rect(Rect2(-11, top - 10.0, 22.0 * hp / max_hp, 2), Color("e04848"))
