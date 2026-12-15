@@ -77,7 +77,11 @@ func _draw_entrance(e: Entrance, now: float) -> void:
 	if e.is_door():
 		var d := Rect2(p + Vector2(2, 2), Vector2(28, 28))
 		draw_rect(d.grow(1.0), OUTLINE)
-		if e.base_left > 0.0 and Sprites.draw_tile(self, "farma/wrota" if house.barn else "dom/drzwi", d):
+		if e.base_left > 0.0 and house.barn and Sprites.tex("farma/wrota") == null \
+				and Sprites.draw_tile(self, "dom/drzwi", d, 0, Color(1.25, 0.62, 0.55)):
+			# stodoła nie ma jeszcze własnych wrót – te same drzwi co w domu, w kolorze czerwonych desek
+			pass
+		elif e.base_left > 0.0 and Sprites.draw_tile(self, "farma/wrota" if house.barn else "dom/drzwi", d):
 			pass
 		elif e.base_left > 0.0:
 			draw_rect(d, DOOR)

@@ -34,6 +34,8 @@ var shopkeeper: Shopkeeper
 var bullets: Bullets
 var hud: Hud
 var pickups_root: Node2D
+## Padający zabici wrogowie – osobna warstwa pod żywymi (enemies_root liczy żywych do końca fali).
+var corpses_root: Node2D
 var enemies_root: Node2D
 var fx_root: Node2D
 var night: Night
@@ -85,6 +87,7 @@ func _ready() -> void:
 	shopkeeper.position = house.tile_center(house.shop_tile)
 	add_child(shopkeeper)
 	shopkeeper.leave()
+	corpses_root = _layer("Corpses")
 	enemies_root = _layer("Enemies")
 	var ids := net.client_ids()
 	for i in ids.size():
@@ -441,6 +444,7 @@ func remove_puppet(id: int, killed: bool, killer := -1) -> void:
 		return
 	if killed:
 		puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
+		spawn_corpse(e)
 		if killer == net.my_id():
 			_record_kill(e)
 		if e.is_boss():
@@ -459,6 +463,7 @@ func on_enemy_killed(e: Enemy, killer: int) -> void:
 	if killer == net.my_id():
 		_record_kill(e)
 	puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
+	spawn_corpse(e)
 	if e.is_boss():
 		run_bosses += 1
 		_drop_boss_loot(e, killer)
@@ -631,6 +636,15 @@ func puff(at: Vector2, col: Color, n: int) -> void:
 	p.setup(col, n)
 	p.position = at
 	fx_root.add_child(p)
+
+
+## Zabity wróg przewraca się i znika (tylko ze sprite'em; placeholder znika od razu).
+func spawn_corpse(e: Enemy) -> void:
+	var c := Corpse.new()
+	if c.setup(e):
+		corpses_root.add_child(c)
+	else:
+		c.free()
 
 
 # --- sterowanie --------------------------------------------------------------
