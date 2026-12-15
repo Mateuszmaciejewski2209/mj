@@ -36,6 +36,14 @@ var _flash := 0.0
 var _stairs_t := 0.0
 var _anim := 0.0
 var face := 1.0
+## Animacja sprite'a: faza kroku (liczona z przebytej drogi), jak bardzo idzie (0..1),
+## widoczny kierunek (płynnie przechodzi przy obrocie) i "zgniecenie" po trafieniu.
+var _step := 0.0
+var _walk := 0.0
+var _face_vis := 1.0
+var _hurt := 0.0
+var _prev_pos := Vector2.INF
+const HURT_TIME := 0.16
 var attacking := false
 var _splinter_cd := 0.0
 var _tp: Player = null
@@ -67,6 +75,7 @@ func _physics_process(delta: float) -> void:
 	var house := game.house
 	_anim += delta
 	_flash = maxf(0.0, _flash - delta)
+	_animate(delta)
 	if puppet:
 		_puppet_process(delta, house)
 		return
@@ -212,8 +221,9 @@ func _step_toward(target: Vector2, delta: float, house: House) -> void:
 	if dist < 0.01:
 		return
 	var mv := diff / dist * minf(speed * delta, dist)
-	if absf(mv.x) > 0.05:
-		face = signf(mv.x)
+	# obrót tylko przy wyraźnej różnicy w poziomie – tuż przy celu wróg nie "migocze" lewo-prawo
+	if absf(diff.x) > 6.0:
+		face = signf(diff.x)
 	if _try_move(position + mv, house):
 		return
 	if _try_move(position + Vector2(mv.x, 0), house):
@@ -236,6 +246,7 @@ func hit(amount: float, dir: Vector2, killer := -1, weapon := "") -> void:
 	var game := Game.inst
 	hp -= amount
 	_flash = 0.1
+	_hurt = HURT_TIME
 	if killer < 0 or killer == game.net.my_id():
 		last_weapon = weapon
 		game.popup_text(position + Vector2(0, -radius * 2.4 - 12.0), str(int(round(amount))), Color("ffd45a"))
@@ -262,6 +273,8 @@ func net_update(level: int, pos: Vector2, new_hp: float, is_attacking: bool, new
 	attacking = is_attacking
 	ability = in_ability
 	face = new_face
+	if new_hp < hp - 0.01:
+		_hurt = HURT_TIME
 	hp = new_hp
 	if not alive and _doomed_t <= 0.0:
 		alive = true
@@ -287,13 +300,14 @@ func eye_points() -> Array[Vector2]:
 	var t := Sprites.tex(sprite)
 	if t:
 		var sz := t.get_size()
-		var bob := roundf(sin(_anim * 10.0) * 1.5)
+		var pose := _pose(sz.y)
 		var eye: Vector3 = Sprites.EYES.get(sprite, Vector3(0.5, 0.12, 0.07))
-		# sprite jest rysowany odbity, gdy wróg patrzy w lewo
-		var cx := (eye.x - 0.5) * sz.x * (1.0 if face >= 0.0 else -1.0)
-		var cy := 4.0 - sz.y + eye.y * sz.y + bob
-		var dx := eye.z * sz.x
-		return [Vector2(cx - dx, cy), Vector2(cx + dx, cy)]
+		# oczy siedzą na tułowiu, więc idą za nim (krok, oddech, odbicie przy patrzeniu w lewo)
+		var c: Vector2 = Vector2(-floorf(sz.x * 0.5) + eye.x * sz.x, -sz.y + eye.y * sz.y) + pose["body"]
+		var dx := Vector2(eye.z * sz.x, 0)
+		var o: Vector2 = pose["origin"]
+		var sc: Vector2 = pose["scale"]
+		return [o + sc * (c - dx), o + sc * (c + dx)]
 	var r := roundf(radius)
 	var top := roundf(-r * 2.4) + roundf(sin(_anim * 10.0) * 1.5)
 	var ey := top + roundf(r * 0.5) + maxf(3.0, roundf(r * 0.4)) * 0.5
@@ -343,33 +357,66 @@ func _draw() -> void:
 		draw_rect(Rect2(-11, top - 10.0, 22.0 * hp / max_hp, 2), Color("e04848"))
 
 
+## Chód z faktycznego ruchu (działa też u klienta, gdzie pozycja przychodzi z sieci):
+## stoi – oddycha, idzie – przestawia nogi w tempie zależnym od prędkości.
+func _animate(delta: float) -> void:
+	var moved := 0.0
+	if _prev_pos != Vector2.INF:
+		moved = minf(position.distance_to(_prev_pos), 6.0)
+	_prev_pos = position
+	var going := clampf(moved / maxf(delta, 0.001) / 16.0, 0.0, 1.0)
+	_walk = lerpf(_walk, going, 1.0 - exp(-12.0 * delta))
+	# jeden krok co kilka pikseli drogi (u większych dłuższy), więc nogi nie "ślizgają się"
+	_step += moved / (6.0 + Sprites.height(sprite_path()) * 0.06)
+	_face_vis = move_toward(_face_vis, face, delta * 14.0)
+	_hurt = maxf(0.0, _hurt - delta)
+
+
+## Poza w tej klatce (wspólna dla rysowania, oczu i paska życia): origin – gdzie stoją stopy,
+## scale – odbicie w lewo/prawo i zgniecenie, body – przesunięcie tułowia, legs – uniesienie nóg.
+func _pose(h: float) -> Dictionary:
+	var walk := Sprites.walk_pose(h, _step, _walk, _anim)
+	var squash := 0.0
+	var lunge := 0.0
+	if attacking:
+		var swing := sin(_anim * 18.0)
+		lunge = roundf(swing * 3.0) * face
+		squash = maxf(0.0, swing) * 0.07
+	squash = maxf(squash, _hurt / HURT_TIME * 0.16)
+	return {
+		"origin": Vector2(lunge, 4), "scale": Vector2(_face_vis * (1.0 + squash), 1.0 - squash),
+		"body": walk["body"], "legs": walk["legs"],
+	}
+
+
 ## Wróg ze sprite'a (orki). Zwraca false, gdy brak grafiki – wtedy rysujemy placeholder.
-func _draw_sprite(_r: float, bob: float, lunge: float) -> bool:
-	var path := sprite_path()
-	var t := Sprites.tex(path)
+## Jeden obrazek, ale animowany po kawałku: nogi (lewa/prawa połowa dołu) unoszą się na zmianę,
+## tułów buja się w rytm kroków, przy obrocie sprite przechodzi płynnie na drugą stronę.
+func _draw_sprite(_r: float, _bob: float, _lunge: float) -> bool:
+	var t := Sprites.unshadowed(sprite_path())
 	if t == null:
 		return false
-	var h := t.get_size().y
 	var w := t.get_size().x
-	# cień pod stopami, szerokość wg sprite'a
-	draw_rect(Rect2(-w * 0.35, 1, w * 0.7, 6), Color(0, 0, 0, 0.3))
-	# chód: lekkie kołysanie w pionie i przechył; atak: wypad do przodu
-	var sway := sin(_anim * 10.0) * 0.05 if not attacking else 0.0
-	draw_set_transform(Vector2(lunge * face, bob + 4.0), sway, Vector2.ONE)
-	Sprites.draw_feet(self, path, Vector2.ZERO, face < 0.0, Sprites.FLASH if _flash > 0.0 else Color.WHITE)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	var h := t.get_size().y
+	var pose := _pose(h)
+	var o: Vector2 = pose["origin"]
+	# cień: miękka elipsa pod stopami (nie podskakuje z nogami)
+	Sprites.draw_shadow(self, Vector2(o.x, 4), w * 0.36)
+	Sprites.draw_walker(self, t, o, pose["scale"], pose["body"], pose["legs"],
+		Sprites.FLASH if _flash > 0.0 else Color.WHITE)
 	if hp < max_hp and not is_boss():
-		var top := 4.0 - h + bob
+		var top := sprite_top()
 		draw_rect(Rect2(-13, top - 8.0, 26, 6), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(-11, top - 6.0, 22.0 * hp / max_hp, 2), Color("e04848"))
 	return true
 
 
-## Górna krawędź wroga (lokalnie) – do napisów nad głową (boss).
+## Górna krawędź wroga (lokalnie) – do napisów nad głową (boss) i paska życia.
 func sprite_top() -> float:
 	var h := Sprites.height(sprite_path())
 	if h > 0.0:
-		return 4.0 - h + roundf(sin(_anim * 10.0) * 1.5)
+		var pose := _pose(h)
+		return pose["origin"].y + (-h + pose["body"].y) * pose["scale"].y
 	return roundf(-roundf(radius) * 2.4) + roundf(sin(_anim * 10.0) * 1.5)
 
 

@@ -59,6 +59,12 @@ var _muzzle := 0.0
 var _hold_obj: Variant = null
 var _hold_time := 0.0
 var _walk_t := 0.0
+## Animacja sprite'a bohatera (jak u wrogów): faza kroku z przebytej drogi, jak bardzo idzie, czas.
+var _step := 0.0
+var _walk := 0.0
+var _anim := 0.0
+var _prev_pos := Vector2.INF
+var _hero_sprite := false
 var _shake := 0.0
 var _camera: Camera2D
 var _net_pos := Vector2.ZERO
@@ -112,6 +118,7 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_animate(delta)
 	if not is_local:
 		_remote_process(delta)
 		return
@@ -527,26 +534,55 @@ func set_look(new_look: Dictionary) -> void:
 	queue_redraw()
 
 
+## Chód z faktycznego ruchu (także u innych graczy, których pozycja przychodzi z sieci).
+func _animate(delta: float) -> void:
+	_anim += delta
+	var moved := 0.0
+	if _prev_pos != Vector2.INF:
+		moved = minf(position.distance_to(_prev_pos), 8.0)
+	_prev_pos = position
+	var going := clampf(moved / maxf(delta, 0.001) / 30.0, 0.0, 1.0)
+	_walk = lerpf(_walk, going, 1.0 - exp(-14.0 * delta))
+	_step += moved / 9.0
+
+
 func _draw() -> void:
 	var flash := _iframes > 0.4 and int(_iframes * 30.0) % 2 == 0
-	var phase := 0
-	if velocity.length() > 1.0:
-		phase = 1 if int(_walk_t * 8.0) % 2 == 0 else -1
-	HumanoidArt.draw(self, palette, facing, phase, flash)
+	# idzie w górę – widać plecy; broń po stronie celowania (sprite odbity przy celowaniu w lewo)
+	var back := facing.y < -0.5
+	var hero := Sprites.hero(back)
+	_hero_sprite = not hero.is_empty()
+	if hero.is_empty():
+		var phase := 0
+		if velocity.length() > 1.0:
+			phase = 1 if int(_walk_t * 8.0) % 2 == 0 else -1
+		HumanoidArt.draw(self, palette, facing, phase, flash)
+		_draw_weapon(HumanoidArt.hand(aim_dir), palette["skin"])
+	else:
+		var t: Texture2D = hero["tex"]
+		var flip := aim_dir.x < 0.0
+		var pose := Sprites.walk_pose(t.get_size().y, _step, _walk, _anim)
+		var hand := Sprites.hero_hand(hero, flip, pose["body"])
+		Sprites.draw_shadow(self, Vector2(0, Sprites.HERO_FEET - 1.0), 8.0)
+		# tyłem: broń przed postacią, więc zasłaniają ją plecy
+		if back:
+			_draw_weapon(hand, hero["skin"])
+		Sprites.draw_walker(self, t, Vector2(0, Sprites.HERO_FEET), Vector2(-1.0 if flip else 1.0, 1.0),
+			pose["body"], pose["legs"], Sprites.FLASH if flash else Color.WHITE)
+		if not back:
+			_draw_weapon(hand, hero["skin"])
 	if Net.online():
 		var tag := nick if nick != "" else "G%d" % (slot + 1)
 		var font := ThemeDB.fallback_font
 		draw_string_outline(font, Vector2(-50, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 100, 12, 4, HumanoidArt.OUTLINE)
 		draw_string(font, Vector2(-50, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 100, 12, palette["shirt"].lightened(0.35))
-	_draw_weapon()
 	if hold_progress > 0.0:
 		draw_rect(Rect2(-18, -48, 36, 6), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(-16, -46, 32.0 * hold_progress, 2), Color("ffd45a"))
 
 
-func _draw_weapon() -> void:
-	var hand := HumanoidArt.hand(aim_dir)
-	var skin: Color = palette["skin"]
+## Broń w dłoni (hand – lokalnie), skin – kolor pięści zaciśniętej na rękojeści.
+func _draw_weapon(hand: Vector2, skin: Color) -> void:
 	var id := _held_weapon()
 	if Weapons.is_melee(id):
 		var dir := aim_dir
@@ -556,14 +592,10 @@ func _draw_weapon() -> void:
 			dir = Vector2.from_angle(_swing_dir.angle() - _swing_arc * 0.5 + _swing_arc * t)
 		else:
 			dir = Vector2.from_angle(aim_dir.angle() - 0.9)
-		# ostrze do góry na teksturze -> obracamy tak, żeby wskazywało dir; chwyt na dole
-		var mt := Sprites.tex(Sprites.WEAPON.get(id, ""))
-		if mt:
-			Sprites.draw_rotated(self, Sprites.WEAPON[id], hand, dir.orthogonal() * -1.0,
-				Vector2(mt.get_size().x * 0.5, mt.get_size().y - 3.0))
-		else:
+		# ostrze wskazuje dir, rękojeść w dłoni (kierunek ostrza na obrazku zna Sprites.WEAPON)
+		if Sprites.draw_weapon(self, id, hand, dir) == Vector2.INF:
 			HumanoidArt.draw_melee(self, id, hand, dir)
-		HumanoidArt.draw_fist(self, hand, skin)
+		_fist(hand, skin)
 		return
 	var length := 14.0
 	var body := Color("55555f")
@@ -576,18 +608,26 @@ func _draw_weapon() -> void:
 		"rifle":
 			length = 22.0
 			body = Color("3d4a3a")
-	var gt := Sprites.tex(Sprites.WEAPON.get(id, ""))
-	if gt:
-		# broń palna lufą w prawo; chwyt ok. 1/3 od tyłu i 2/3 wysokości; przy celowaniu w lewo odbita w pionie
-		var gs := gt.get_size()
-		Sprites.draw_rotated(self, Sprites.WEAPON[id], hand, aim_dir, Vector2(gs.x * 0.3, gs.y * 0.6), aim_dir.x < 0.0)
-		length = gs.x * 0.7
-		HumanoidArt.draw_fist(self, hand, skin)
+	# lufa w stronę celownika, chwyt w dłoni; przy celowaniu w lewo odbita, żeby nie była do góry nogami
+	var tip := Sprites.draw_weapon(self, id, hand, aim_dir, aim_dir.x < 0.0)
+	if tip != Vector2.INF:
+		_fist(hand, skin)
 	else:
+		tip = hand + aim_dir * length
 		draw_line(hand, hand + aim_dir * (length + 1.0), HumanoidArt.OUTLINE, width + 2.0)
-		draw_line(hand, hand + aim_dir * length, body, width)
-		HumanoidArt.draw_fist(self, hand, skin)
+		draw_line(hand, tip, body, width)
+		_fist(hand, skin)
 		if id == "shotgun":
-			draw_line(hand + aim_dir * 8.0, hand + aim_dir * length, Color("55555f"), 2.0)
+			draw_line(hand + aim_dir * 8.0, tip, Color("55555f"), 2.0)
 	if _muzzle > 0.0:
-		draw_rect(Rect2(hand + aim_dir * (length + 3.0) - Vector2(3, 3), Vector2(6, 6)), Color("fff1a8"))
+		var flash_at := (tip + aim_dir * 3.0).round()
+		draw_rect(Rect2(flash_at - Vector2(3, 3), Vector2(6, 6)), Color("fff1a8"))
+		draw_rect(Rect2(flash_at - Vector2(1, 1), Vector2(2, 2)), Color.WHITE)
+
+
+## Dłoń na rękojeści: przy sprite'cie bohatera tylko palce (bez grubego obrysu starego rysunku).
+func _fist(hand: Vector2, skin: Color) -> void:
+	if _hero_sprite:
+		Sprites.draw_grip(self, hand, skin)
+	else:
+		HumanoidArt.draw_fist(self, hand, skin)

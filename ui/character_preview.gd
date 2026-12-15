@@ -31,15 +31,35 @@ func _draw() -> void:
 	# podest
 	draw_rect(Rect2(feet.x - 90, feet.y + 10, 180, 18), Color(0, 0, 0, 0.35))
 	draw_rect(Rect2(feet.x - 70, feet.y + 6, 140, 10), Color(1, 0.92, 0.65, 0.08))
+	var facing: Vector2 = FACINGS[_dir]
+	var aim := Vector2(facing.x if absf(facing.x) > 0.5 else 1.0, 0.35).normalized()
+	# bohater ze sprite'a – ten sam co w grze (chód, przód/tył, broń w dłoni)
+	var hero := Sprites.hero(facing.y < -0.5)
+	if not hero.is_empty():
+		var base := Transform2D(0.0, Vector2(pixel, pixel), 0.0, feet - Vector2(0, Sprites.HERO_FEET * pixel))
+		var t: Texture2D = hero["tex"]
+		var flip := aim.x < 0.0
+		var pose := Sprites.walk_pose(t.get_size().y, _t * 4.0, 1.0 if walking else 0.0, _t)
+		var hand := Sprites.hero_hand(hero, flip, pose["body"])
+		Sprites.draw_shadow(self, Vector2(0, Sprites.HERO_FEET - 1.0), 8.0, 0.3, base)
+		var back := facing.y < -0.5
+		if back:
+			Sprites.draw_weapon(self, "pistol", hand, aim, flip, base)
+		Sprites.draw_walker(self, t, Vector2(0, Sprites.HERO_FEET), Vector2(-1.0 if flip else 1.0, 1.0),
+			pose["body"], pose["legs"], Color.WHITE, base)
+		if not back:
+			Sprites.draw_weapon(self, "pistol", hand, aim, flip, base)
+			draw_set_transform_matrix(base)
+			Sprites.draw_grip(self, hand, hero["skin"])
+		draw_set_transform(Vector2.ZERO)
+		return
 	var phase := 0
 	if walking:
 		phase = 1 if int(_t * 5.0) % 2 == 0 else -1
 	var bob := roundf(sin(_t * 10.0)) if walking else 0.0
 	draw_set_transform(feet + Vector2(0, bob * pixel * 0.5), 0.0, Vector2(pixel, pixel))
-	var facing: Vector2 = FACINGS[_dir]
 	HumanoidArt.draw(self, Profile.palette(look), facing, phase, false)
 	var weapon: String = look.get("weapon", "pistol")
-	var aim := Vector2(facing.x if absf(facing.x) > 0.5 else 1.0, 0.35).normalized()
 	var hand := HumanoidArt.hand(aim)
 	if Weapons.is_melee(weapon):
 		HumanoidArt.draw_melee(self, weapon, hand, Vector2.from_angle(aim.angle() - 0.9))

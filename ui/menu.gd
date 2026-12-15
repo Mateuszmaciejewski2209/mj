@@ -411,22 +411,16 @@ func _build_creator() -> VBoxContainer:
 	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_edit.text_changed.connect(_on_name_changed)
 	_row(grid, "Nick", _name_edit)
-	_row(grid, "Skóra", _swatch_row("skin", Profile.SKINS))
-	_row(grid, "Fryzura", _cycler("hair_style", HumanoidArt.HAIR_STYLES))
-	_row(grid, "", _swatch_row("hair", Profile.HAIR_COLORS))
-	_row(grid, "Góra", _cycler("top_style", HumanoidArt.TOP_STYLES))
-	_row(grid, "", _swatch_row("top", Profile.CLOTH_COLORS))
-	_row(grid, "Dół", _cycler("pants_style", HumanoidArt.PANTS_STYLES))
-	_row(grid, "", _swatch_row("pants", Profile.CLOTH_COLORS))
-	_row(grid, "Buty", _swatch_row("shoes", Profile.SHOE_COLORS))
+	# wygląd to teraz sprite bohatera z grafiki (art/sprites/postacie) – kolory i fryzury
+	# z dawnego kreatora go nie zmieniają, więc zostaje sam nick
+	var info := UiTheme.label("Grasz bohaterem z grafiki gry.\nW coopie odróżnia was nick nad głową.", 14, UiTheme.MUTED)
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(info)
 
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 8)
-	var rnd := UiTheme.button("Losuj wygląd", _randomize, 16)
-	rnd.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var done := UiTheme.button("Gotowe", _show.bind("main"), 16)
 	done.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	buttons.add_child(rnd)
 	buttons.add_child(done)
 	box.add_child(buttons)
 	return box

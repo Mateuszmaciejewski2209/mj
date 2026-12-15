@@ -167,8 +167,16 @@ func _draw_hero(feet: Vector2) -> void:
 	if look.is_empty():
 		return
 	var sc := 3.0
+	var base := Transform2D(0.0, Vector2(sc, sc), 0.0, feet)
+	# bohater ze sprite'a (jak w grze), patrzy w lewo i trzyma latarkę w dłoni
+	var hero := Sprites.hero(false)
+	var torch := Vector2(-11, -11)
+	var pose := {}
+	if not hero.is_empty():
+		pose = Sprites.walk_pose((hero["tex"] as Texture2D).get_size().y, 0.0, 0.0, _t)
+		torch = Sprites.hero_hand(hero, true, pose["body"])
 	# latarka: stożek w stronę lasu
-	var origin := feet + Vector2(-14, -11 * sc)
+	var origin := base * (torch + Vector2(-4, 0))
 	var dir := Vector2(-1, 0.18).normalized()
 	var reach := size.x * 0.32
 	var half := 0.22 + 0.02 * sin(_t * 1.3)
@@ -179,6 +187,15 @@ func _draw_hero(feet: Vector2) -> void:
 		pts.append(origin + Vector2.from_angle(a) * reach)
 		cols.append(Color(1, 0.92, 0.65, 0.0))
 	draw_polygon(pts, cols)
+	if not hero.is_empty():
+		Sprites.draw_shadow(self, Vector2(0, Sprites.HERO_FEET - 1.0), 8.0, 0.3, base)
+		Sprites.draw_walker(self, hero["tex"], Vector2(0, Sprites.HERO_FEET), Vector2(-1, 1),
+			pose["body"], pose["legs"], Color.WHITE, base)
+		draw_rect(Rect2(torch + Vector2(-5, -2), Vector2(6, 4)), HumanoidArt.OUTLINE)
+		draw_rect(Rect2(torch + Vector2(-4, -1), Vector2(4, 2)), Color("fff1a8"))
+		Sprites.draw_grip(self, torch, hero["skin"])
+		draw_set_transform(Vector2.ZERO)
+		return
 	draw_set_transform(feet, 0.0, Vector2(sc, sc))
 	var pal := Profile.palette(look)
 	HumanoidArt.draw(self, pal, Vector2(-1, 0.2), 0, false)
