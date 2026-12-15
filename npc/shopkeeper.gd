@@ -29,11 +29,16 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
-	# worek z towarem
-	draw_rect(Rect2(8, -14, 12, 14).grow(1.0), HumanoidArt.OUTLINE)
-	draw_rect(Rect2(8, -14, 12, 14), Color("c29a5b"))
-	draw_rect(Rect2(8, -14, 12, 3), Color("a27c45"))
-	HumanoidArt.draw(self, PALETTE, Vector2.DOWN, 0, false)
+	if Sprites.tex("postacie/sklepikarz"):
+		draw_rect(Rect2(-12, 2, 24, 6), Color(0, 0, 0, 0.3))
+		# lekkie "oddychanie": co chwilę podskok o 1 px
+		Sprites.draw_feet(self, "postacie/sklepikarz", Vector2(0, 5 - (1 if sin(_t * 2.5) > 0.6 else 0)))
+	else:
+		# worek z towarem
+		draw_rect(Rect2(8, -14, 12, 14).grow(1.0), HumanoidArt.OUTLINE)
+		draw_rect(Rect2(8, -14, 12, 14), Color("c29a5b"))
+		draw_rect(Rect2(8, -14, 12, 3), Color("a27c45"))
+		HumanoidArt.draw(self, PALETTE, Vector2.DOWN, 0, false)
 	# dymek z "$"
 	var by := -66.0 + roundf(sin(_t * 3.0) * 2.0)
 	draw_rect(Rect2(-10, by, 20, 17).grow(1.0), HumanoidArt.OUTLINE)

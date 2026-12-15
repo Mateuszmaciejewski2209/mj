@@ -365,6 +365,8 @@ func _draw() -> void:
 			var r := Rect2(x * TILE, y * TILE, TILE, TILE)
 			var n := absi(hash(Vector2i(x, y)))
 			if paths.has(Vector2i(x, y)):
+				if Sprites.draw_tile(self, "dom/sciezka", r, n):
+					continue
 				draw_rect(r, path)
 				draw_rect(Rect2(r.position + Vector2(4 + n % 9, 7), Vector2(5, 3)), path_dark)
 				draw_rect(Rect2(r.position + Vector2(17, 19 + n % 7), Vector2(6, 3)), path_dark)
@@ -372,6 +374,10 @@ func _draw() -> void:
 				continue
 			if barn and _is_field(Vector2i(x, y)):
 				_draw_field(r, Vector2i(x, y), n)
+				continue
+			if Sprites.draw_tile(self, "dom/trawa", r, n, Color.WHITE if n % 3 else Color(1.06, 1.1, 1.0)):
+				if n % 23 == 0:
+					_flower(r.position + Vector2((n / 11) % 20 + 6, (n / 13) % 20 + 6), Color("f4e9a1") if n % 2 == 0 else Color("f0a6c8"))
 				continue
 			if n % 3 == 0:
 				draw_rect(r, grass2)
@@ -478,6 +484,14 @@ func _draw_field(r: Rect2, c: Vector2i, n: int) -> void:
 	draw_rect(Rect2(r.position.x, r.position.y + 9, 32, 2), soil.darkened(0.25))
 	draw_rect(Rect2(r.position.x, r.position.y + 25, 32, 2), soil.darkened(0.25))
 	var plot := Vector2i((c.x - 2) / 9, (c.y - 2) / 7)
+	var crop: String = ["farma/pszenica", "farma/kapusta", "farma/dynia", "farma/kukurydza"][absi(hash(plot)) % 4]
+	if Sprites.tex(crop):
+		# dwie rośliny na kafel, w rzędach na zagonach
+		for k in 2:
+			var feet := r.position + Vector2(9 + k * 14, 11 + k * 16)
+			draw_rect(Rect2(feet + Vector2(-5, -1), Vector2(10, 2)), Color(0, 0, 0, 0.25))
+			Sprites.draw_feet(self, crop, feet, (n >> k) % 2 == 1)
+		return
 	match absi(hash(plot)) % 4:
 		0: # pszenica
 			for i in 5:
@@ -513,6 +527,8 @@ func _draw_farm_props() -> void:
 	for p in [hr.position + Vector2(-56, hr.size.y + 40), hr.position + Vector2(-80, hr.size.y + 20),
 			Vector2(hr.end.x + 60, hr.position.y - 40)]:
 		draw_circle(p + Vector2(4, 6), 22.0, Color(0, 0, 0, 0.25))
+		if Sprites.draw_feet(self, "farma/stog_siana", p + Vector2(0, 20)):
+			continue
 		draw_circle(p, 22.0, HumanoidArt.OUTLINE)
 		draw_circle(p, 20.0, Color("c9a23f"))
 		draw_circle(p + Vector2(-5, -6), 11.0, Color("e0bd58"))
@@ -522,6 +538,8 @@ func _draw_farm_props() -> void:
 	# traktor
 	var t := Vector2(hr.end.x + 40, hr.end.y + 30)
 	draw_rect(Rect2(t + Vector2(-4, 22), Vector2(70, 8)), Color(0, 0, 0, 0.25))
+	if Sprites.draw_feet(self, "farma/traktor", t + Vector2(30, 30)):
+		return
 	draw_rect(Rect2(t + Vector2(10, -2), Vector2(44, 22)).grow(1.0), HumanoidArt.OUTLINE)
 	draw_rect(Rect2(t + Vector2(10, -2), Vector2(44, 22)), Color("3f8a3a"))
 	draw_rect(Rect2(t + Vector2(10, -2), Vector2(44, 4)), Color("5fb050"))

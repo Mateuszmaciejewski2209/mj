@@ -112,6 +112,8 @@ func _try_assign(game: Game) -> void:
 
 
 func _draw() -> void:
+	if _draw_sprite():
+		return
 	# ikonki rysowane w siatce 16 px i powiększone x2 (placeholder)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2(2, 2))
 	var y := -2.0 if _fly or _pop < 1.0 else roundf(sin(_age * 4.0)) - 2.0
@@ -138,3 +140,20 @@ func _draw() -> void:
 			draw_rect(Rect2(-1, y - 5, 2, 8), Color(0.8, 0.5, 1.0, glow))
 			draw_rect(Rect2(-4, y - 2, 8, 2), Color(0.8, 0.5, 1.0, glow))
 			draw_rect(Rect2(-1, y - 2, 2, 2), Color.WHITE)
+
+
+## Łup ze sprite'a (16 px). Bonusy dostają pulsującą poświatę, żeby było widać, że są cenne.
+func _draw_sprite() -> bool:
+	var key := bonus_id if kind == "bonus" else kind
+	var path: String = Sprites.LOOT.get(key, "")
+	if Sprites.tex(path) == null:
+		return false
+	var y := -4.0 if _fly or _pop < 1.0 else roundf(sin(_age * 4.0) * 2.0) - 4.0
+	draw_rect(Rect2(-6, 4, 12, 2), Color(0, 0, 0, 0.3))
+	if kind == "bonus":
+		var glow := 0.35 + 0.25 * sin(_age * 6.0)
+		draw_circle(Vector2(0, y), 11.0, Color(0.8, 0.5, 1.0, glow * 0.5))
+		draw_circle(Vector2(0, y), 7.0, Color(0.9, 0.7, 1.0, glow * 0.6))
+	Sprites.draw_centered(self, path, Vector2(0, y))
+	return true
+

@@ -283,6 +283,17 @@ func _puppet_process(delta: float, house: House) -> void:
 
 ## Środki oczu (lokalnie) – te same co w _draw; w nocy świecą z ciemności.
 func eye_points() -> Array[Vector2]:
+	var sprite: String = Sprites.ENEMY.get(kind, "")
+	var t := Sprites.tex(sprite)
+	if t:
+		var sz := t.get_size()
+		var bob := roundf(sin(_anim * 10.0) * 1.5)
+		var eye: Vector3 = Sprites.EYES.get(kind, Vector3(0.5, 0.17, 0.08))
+		# sprite jest rysowany odbity, gdy wróg patrzy w lewo
+		var cx := (eye.x - 0.5) * sz.x * (1.0 if face >= 0.0 else -1.0)
+		var cy := 4.0 - sz.y + eye.y * sz.y + bob
+		var dx := eye.z * sz.x
+		return [Vector2(cx - dx, cy), Vector2(cx + dx, cy)]
 	var r := roundf(radius)
 	var top := roundf(-r * 2.4) + roundf(sin(_anim * 10.0) * 1.5)
 	var ey := top + roundf(r * 0.5) + maxf(3.0, roundf(r * 0.4)) * 0.5
@@ -295,6 +306,8 @@ func _draw() -> void:
 	var outline := HumanoidArt.OUTLINE
 	var bob := roundf(sin(_anim * 10.0) * 1.5)
 	var lunge := roundf(sin(_anim * 18.0) * 3.0) if attacking else 0.0
+	if _draw_sprite(r, bob, lunge):
+		return
 	var body := Color.WHITE if _flash > 0.0 else color
 	var dark := body.darkened(0.35)
 	var off := Vector2(lunge * face, 0)
@@ -328,3 +341,34 @@ func _draw() -> void:
 	if hp < max_hp and not is_boss():
 		draw_rect(Rect2(-13, top - 12.0, 26, 6), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(-11, top - 10.0, 22.0 * hp / max_hp, 2), Color("e04848"))
+
+
+## Wróg ze sprite'a (orki). Zwraca false, gdy brak grafiki – wtedy rysujemy placeholder.
+func _draw_sprite(_r: float, bob: float, lunge: float) -> bool:
+	var path: String = Sprites.ENEMY.get(kind, "")
+	var t := Sprites.tex(path)
+	if t == null:
+		return false
+	var h := t.get_size().y
+	var w := t.get_size().x
+	# cień pod stopami, szerokość wg sprite'a
+	draw_rect(Rect2(-w * 0.35, 1, w * 0.7, 6), Color(0, 0, 0, 0.3))
+	# chód: lekkie kołysanie w pionie i przechył; atak: wypad do przodu
+	var sway := sin(_anim * 10.0) * 0.05 if not attacking else 0.0
+	draw_set_transform(Vector2(lunge * face, bob + 4.0), sway, Vector2.ONE)
+	Sprites.draw_feet(self, path, Vector2.ZERO, face < 0.0, Sprites.FLASH if _flash > 0.0 else Color.WHITE)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if hp < max_hp and not is_boss():
+		var top := 4.0 - h + bob
+		draw_rect(Rect2(-13, top - 8.0, 26, 6), Color(0, 0, 0, 0.7))
+		draw_rect(Rect2(-11, top - 6.0, 22.0 * hp / max_hp, 2), Color("e04848"))
+	return true
+
+
+## Górna krawędź wroga (lokalnie) – do napisów nad głową (boss).
+func sprite_top() -> float:
+	var h := Sprites.height(Sprites.ENEMY.get(kind, ""))
+	if h > 0.0:
+		return 4.0 - h + roundf(sin(_anim * 10.0) * 1.5)
+	return roundf(-roundf(radius) * 2.4) + roundf(sin(_anim * 10.0) * 1.5)
+

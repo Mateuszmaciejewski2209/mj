@@ -46,6 +46,15 @@ func _draw_stash(s: Stash) -> void:
 	var p := Vector2(s.tile * House.TILE)
 	var body := Rect2(p + Vector2(4, 2), Vector2(24, 25))
 	draw_rect(Rect2(p + Vector2(4, 27), Vector2(24, 4)), Color(0, 0, 0, 0.3))
+	if Sprites.tex("dom/szafka"):
+		# przeszukana szafka: przyciemniona, z otwartą pustą szufladą
+		Sprites.draw_feet(self, "dom/szafka", p + Vector2(16, 30), false,
+			Color.WHITE if not s.searched else Color(0.55, 0.5, 0.5))
+		if s.searched:
+			var drawer := Rect2(p + Vector2(9, 17), Vector2(14, 6))
+			draw_rect(drawer.grow(1.0), OUTLINE)
+			draw_rect(drawer, HOLE)
+		return
 	draw_rect(body.grow(1.0), OUTLINE)
 	if not s.searched:
 		draw_rect(body, CABINET)
@@ -68,7 +77,9 @@ func _draw_entrance(e: Entrance, now: float) -> void:
 	if e.is_door():
 		var d := Rect2(p + Vector2(2, 2), Vector2(28, 28))
 		draw_rect(d.grow(1.0), OUTLINE)
-		if e.base_left > 0.0:
+		if e.base_left > 0.0 and Sprites.draw_tile(self, "farma/wrota" if house.barn else "dom/drzwi", d):
+			pass
+		elif e.base_left > 0.0:
 			draw_rect(d, DOOR)
 			if horiz:
 				draw_rect(Rect2(p + Vector2(6, 6), Vector2(20, 8)), DOOR_LIGHT)

@@ -92,10 +92,17 @@ func _draw() -> void:
 	if ability:
 		# ostrzeżenie: pulsujący pierścień pod bossem
 		var pulse := 0.5 + 0.5 * sin(_anim * 24.0)
-		draw_arc(Vector2(0, 2), r + 8.0, 0.0, TAU, 32, Color(1.0, 0.3, 0.25, 0.5 + 0.4 * pulse), 3.0)
+		var ring := r + 8.0
+		var bt := Sprites.tex(Sprites.ENEMY.get(kind, ""))
+		if bt:
+			ring = maxf(ring, bt.get_size().x * 0.45)
+		draw_arc(Vector2(0, 2), ring, 0.0, TAU, 32, Color(1.0, 0.3, 0.25, 0.5 + 0.4 * pulse), 3.0)
 	super._draw()
 	var outline := HumanoidArt.OUTLINE
-	match kind:
+	var has_sprite := Sprites.tex(Sprites.ENEMY.get(kind, "")) != null
+	if has_sprite:
+		top = sprite_top() + 10.0
+	match "" if has_sprite else kind:
 		"brute":
 			# wielkie rogi i kolce na barkach
 			for sx in [-1.0, 1.0]:

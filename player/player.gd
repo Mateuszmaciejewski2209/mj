@@ -556,7 +556,13 @@ func _draw_weapon() -> void:
 			dir = Vector2.from_angle(_swing_dir.angle() - _swing_arc * 0.5 + _swing_arc * t)
 		else:
 			dir = Vector2.from_angle(aim_dir.angle() - 0.9)
-		HumanoidArt.draw_melee(self, id, hand, dir)
+		# ostrze do góry na teksturze -> obracamy tak, żeby wskazywało dir; chwyt na dole
+		var mt := Sprites.tex(Sprites.WEAPON.get(id, ""))
+		if mt:
+			Sprites.draw_rotated(self, Sprites.WEAPON[id], hand, dir.orthogonal() * -1.0,
+				Vector2(mt.get_size().x * 0.5, mt.get_size().y - 3.0))
+		else:
+			HumanoidArt.draw_melee(self, id, hand, dir)
 		HumanoidArt.draw_fist(self, hand, skin)
 		return
 	var length := 14.0
@@ -570,10 +576,18 @@ func _draw_weapon() -> void:
 		"rifle":
 			length = 22.0
 			body = Color("3d4a3a")
-	draw_line(hand, hand + aim_dir * (length + 1.0), HumanoidArt.OUTLINE, width + 2.0)
-	draw_line(hand, hand + aim_dir * length, body, width)
-	HumanoidArt.draw_fist(self, hand, skin)
-	if id == "shotgun":
-		draw_line(hand + aim_dir * 8.0, hand + aim_dir * length, Color("55555f"), 2.0)
+	var gt := Sprites.tex(Sprites.WEAPON.get(id, ""))
+	if gt:
+		# broń palna lufą w prawo; chwyt ok. 1/3 od tyłu i 2/3 wysokości; przy celowaniu w lewo odbita w pionie
+		var gs := gt.get_size()
+		Sprites.draw_rotated(self, Sprites.WEAPON[id], hand, aim_dir, Vector2(gs.x * 0.3, gs.y * 0.6), aim_dir.x < 0.0)
+		length = gs.x * 0.7
+		HumanoidArt.draw_fist(self, hand, skin)
+	else:
+		draw_line(hand, hand + aim_dir * (length + 1.0), HumanoidArt.OUTLINE, width + 2.0)
+		draw_line(hand, hand + aim_dir * length, body, width)
+		HumanoidArt.draw_fist(self, hand, skin)
+		if id == "shotgun":
+			draw_line(hand + aim_dir * 8.0, hand + aim_dir * length, Color("55555f"), 2.0)
 	if _muzzle > 0.0:
 		draw_rect(Rect2(hand + aim_dir * (length + 3.0) - Vector2(3, 3), Vector2(6, 6)), Color("fff1a8"))

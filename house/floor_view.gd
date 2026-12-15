@@ -67,6 +67,9 @@ func _draw_floor(r: Rect2, c: Vector2i) -> void:
 	if house.barn:
 		_draw_barn_floor(r, c)
 		return
+	# piętro odrobinę jaśniejsze niż parter, żeby było widać różnicę
+	if Sprites.draw_tile(self, "dom/podloga_drewno", r, hash(c), Color(1, 1, 1) if lvl == 0 else Color(1.12, 1.08, 1.02)):
+		return
 	var base: Color = FLOOR_COLORS[lvl % FLOOR_COLORS.size()]
 	var seam := base.darkened(0.22)
 	var light := base.lightened(0.07)
@@ -98,9 +101,10 @@ func _draw_wall(r: Rect2, c: Vector2i) -> void:
 	var below := house.tile(lvl, c + Vector2i.DOWN)
 	if _is_floorish(below):
 		var f := Rect2(r.position + Vector2(0, FACE_Y), Vector2(32, 32 - FACE_Y))
-		draw_rect(f, WALL_FACE)
-		for k in 4:
-			draw_rect(Rect2(f.position + Vector2(k * 8 + 3, 3), Vector2(2, f.size.y - 9)), WALL_FACE_DARK)
+		if not Sprites.draw_tile_part(self, "dom/sciana", f, Rect2(0, FACE_Y, 32, 32 - FACE_Y)):
+			draw_rect(f, WALL_FACE)
+			for k in 4:
+				draw_rect(Rect2(f.position + Vector2(k * 8 + 3, 3), Vector2(2, f.size.y - 9)), WALL_FACE_DARK)
 		draw_rect(Rect2(f.position, Vector2(32, 2)), WALL_FACE_LIGHT)
 		draw_rect(Rect2(f.position.x, f.end.y - 5, 32, 5), BASEBOARD)
 		draw_rect(Rect2(f.position.x, f.end.y - 5, 32, 1), BASEBOARD.lightened(0.2))
@@ -135,7 +139,8 @@ func _draw_stairs(r: Rect2, c: Vector2i) -> void:
 		return
 	# parter: schody w górę (jaśniej u góry), piętro: w dół (ciemniej u dołu)
 	var going_up := lvl == 0
-	for step in 8:
+	var stairs_tex := Sprites.draw_tile(self, "dom/schody", r, 0, Color.WHITE if going_up else Color(0.7, 0.66, 0.62))
+	for step in (0 if stairs_tex else 8):
 		var t := float(step) / 7.0
 		var col := Color("b8956a").lightened((1.0 - t) * 0.22) if going_up else Color("8a6a49").darkened(t * 0.45)
 		draw_rect(Rect2(r.position.x, r.position.y + step * 4, 32, 4), col)
@@ -158,6 +163,12 @@ func _draw_stairs(r: Rect2, c: Vector2i) -> void:
 func _draw_table(r: Rect2, c: Vector2i) -> void:
 	if house.barn:
 		_draw_hay(r, c)
+		return
+	# mebel: stół albo kanapa (stałe dla kafla), cień pod spodem
+	var furn := "dom/stol" if absi(hash(c)) % 3 else "dom/kanapa"
+	if Sprites.tex(furn):
+		draw_rect(Rect2(r.position + Vector2(4, 26), Vector2(24, 4)), Color(0, 0, 0, 0.25))
+		Sprites.draw_feet(self, furn, r.position + Vector2(16, 30))
 		return
 	var is_t := func(d: Vector2i) -> bool: return house.tile(lvl, c + d) == House.T.TABLE
 	var l := 0 if is_t.call(Vector2i.LEFT) else 2
@@ -199,6 +210,8 @@ const LOFT := Color("9a6f45")
 
 func _draw_barn_floor(r: Rect2, c: Vector2i) -> void:
 	var n := absi(hash(c))
+	if Sprites.draw_tile(self, "farma/podloga_stodoly", r, n, Color.WHITE if lvl == 0 else Color(0.85, 0.75, 0.65)):
+		return
 	if lvl == 0:
 		# klepisko: ubita ziemia z rozsypaną słomą
 		draw_rect(r, DIRT if n % 3 else DIRT.lightened(0.04))
@@ -234,15 +247,20 @@ func _draw_barn_wall(r: Rect2, c: Vector2i) -> void:
 	if _is_floorish(house.tile(lvl, c + Vector2i.DOWN)):
 		# czerwone pionowe deski z białą listwą
 		var f := Rect2(r.position + Vector2(0, FACE_Y), Vector2(32, 32 - FACE_Y))
-		draw_rect(f, BARN_RED)
-		for k in 4:
-			draw_rect(Rect2(f.position + Vector2(k * 8 + 7, 0), Vector2(1, f.size.y)), BARN_RED_DARK)
+		if not Sprites.draw_tile_part(self, "farma/sciana_stodoly", f, Rect2(0, FACE_Y, 32, 32 - FACE_Y)):
+			draw_rect(f, BARN_RED)
+			for k in 4:
+				draw_rect(Rect2(f.position + Vector2(k * 8 + 7, 0), Vector2(1, f.size.y)), BARN_RED_DARK)
 		draw_rect(Rect2(f.position, Vector2(32, 2)), BARN_TRIM)
 		draw_rect(Rect2(f.position.x, f.end.y - 3, 32, 3), BARN_RED_DARK)
 
 
 func _draw_hay(r: Rect2, c: Vector2i) -> void:
 	# bela siana; sąsiednie bele tworzą stos
+	if Sprites.tex("farma/bela_siana"):
+		draw_rect(Rect2(r.position + Vector2(3, 27), Vector2(26, 4)), Color(0, 0, 0, 0.25))
+		Sprites.draw_feet(self, "farma/bela_siana", r.position + Vector2(16, 30), absi(hash(c)) % 2 == 1)
+		return
 	var is_t := func(d: Vector2i) -> bool: return house.tile(lvl, c + d) == House.T.TABLE
 	var body := Rect2(r.position + Vector2(1, 3), Vector2(30, 24))
 	if is_t.call(Vector2i.LEFT):
@@ -272,6 +290,8 @@ func _draw_ladder(r: Rect2, c: Vector2i) -> void:
 		var top := r.position.y - 14
 		var bottom := r.end.y - 2
 		draw_rect(Rect2(r.position.x + 7, bottom - 1, 20, 4), Color(0, 0, 0, 0.3))
+		if Sprites.draw_feet(self, "farma/drabina", Vector2(r.position.x + 16, bottom + 1)):
+			return
 		for x in [r.position.x + 7, r.position.x + 22]:
 			draw_rect(Rect2(x - 1, top, 5, bottom - top), OUTLINE)
 			draw_rect(Rect2(x, top, 3, bottom - top), Color("a8784a"))
