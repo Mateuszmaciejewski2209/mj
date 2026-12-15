@@ -35,6 +35,13 @@ func _process(delta: float) -> void:
 	if Input.is_action_just_pressed("fullscreen"):
 		var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
+	# w trakcie gry kursor zastępuje celownik (HudDraw); w sklepie, pauzie i po śmierci – zwykły
+	var g := Game.inst
+	var aiming: bool = g != null and g.player != null and not g.player.dead \
+		and g.phase != Game.Phase.OVER and not _shop.visible and not menu_open
+	var mode := Input.MOUSE_MODE_HIDDEN if aiming else Input.MOUSE_MODE_VISIBLE
+	if Input.mouse_mode != mode:
+		Input.mouse_mode = mode
 	if _shop.visible:
 		return
 	var game := Game.inst
@@ -57,6 +64,10 @@ func _process(delta: float) -> void:
 			menu_open = get_tree().paused
 	elif menu_open and Input.is_action_just_pressed("to_menu"):
 		game.net.leave_to_menu()
+
+
+func _exit_tree() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func announce(text: String) -> void:

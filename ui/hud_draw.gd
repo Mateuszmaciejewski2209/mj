@@ -19,7 +19,7 @@ func _draw() -> void:
 	var cx := vs.x * 0.5
 
 	# --- lewy górny róg: HP i zasoby
-	_panel(Rect2(8, 8, 248, 76))
+	_panel(Rect2(8, 8, 272, 98))
 	draw_rect(Rect2(18, 18, 160, 12), Color("3a1418"))
 	draw_rect(Rect2(18, 18, 160.0 * p.hp / p.max_hp, 12), Color("d94848"))
 	draw_rect(Rect2(18, 18, 160.0 * p.hp / p.max_hp, 2), Color("ff8a8a"))
@@ -33,20 +33,21 @@ func _draw() -> void:
 	_text(Vector2(156, 70), str(game.scrap), 16)
 	_icon("apteczka", Vector2(202, 64))
 	_text(Vector2(214, 70), "%d" % game.medkits, 16)
-	_text(Vector2(14, 104), HouseLayout.FLOOR_NAMES[p.lvl], 14, Color("d6f1ff"))
+	_weapon_bar(p, Vector2(18, 94))
+	_text(Vector2(14, 126), game.house.floor_names[p.lvl], 14, Color("d6f1ff"))
 
 	# --- coop: drużyna
 	if Net.online():
-		var y := 128.0
+		var y := 150.0
 		var me: Player = game.player
-		_text(Vector2(14, y), "G%d (ty)" % (me.slot + 1), 13, me.palette["shirt"].lightened(0.35))
+		_text(Vector2(14, y), "%s (ty)" % _tag(me), 13, me.palette["shirt"].lightened(0.35))
 		for mate: Player in game.players.values():
 			if mate.is_local:
 				continue
 			y += 18.0
 			var status := "nie żyje" if mate.dead else "%d/%d · %s" % [int(mate.hp), int(mate.max_hp),
-				HouseLayout.FLOOR_NAMES[mate.lvl]]
-			_text(Vector2(14, y), "G%d  %s" % [mate.slot + 1, status], 13,
+				game.house.floor_names[mate.lvl]]
+			_text(Vector2(14, y), "%s  %s" % [_tag(mate), status], 13,
 				Color("9a9aa4") if mate.dead else mate.palette["shirt"].lightened(0.35))
 
 	# --- środek góra: faza i czas
@@ -116,8 +117,9 @@ func _draw() -> void:
 	if game.ammo == 0 and game.phase == Game.Phase.WAVE and int(now * 3.0) % 2 == 0:
 		_text_c(cx, vs.y - 84, "BRAK NABOI!", 20, Color("ff5a5a"))
 	if game.phase == Game.Phase.PREP:
-		_text(Vector2(12, vs.y - 12), "WASD ruch · E akcja · Q apteczka · Esc pauza · F11 pełny ekran · strzelanie automatyczne", 12, Color("b0b0b8"))
+		_text(Vector2(12, vs.y - 12), "WASD ruch · mysz celuj · LPM/Spacja atak (trzymaj = seria) · 1–3/kółko broń · E akcja · Q apteczka · Esc pauza", 12, Color("b0b0b8"))
 	_text(Vector2(vs.x - 150, 174), "Zabici: %d" % game.kills, 14)
+	_crosshair(p)
 
 	# --- coop: śmierć lokalnego gracza
 	if p.dead and game.phase != Game.Phase.OVER:
@@ -128,7 +130,8 @@ func _draw() -> void:
 	if game.phase == Game.Phase.OVER:
 		draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.65))
 		_text_c(cx, vs.y * 0.4, "WSZYSCY POLEGLI" if Net.online() else "NIE PRZETRWAŁEŚ", 36, Color("ff5a5a"))
-		_text_c(cx, vs.y * 0.4 + 36, "Fala: %d    Zabici: %d" % [game.wave, game.kills], 18)
+		_text_c(cx, vs.y * 0.4 + 36, "Przetrwane fale: %d    Twoje zabójstwa: %d    Czas: %s" % [game.waves_done, game.run_kills, Stats.format_time(game.run_time)], 18)
+		_text_c(cx, vs.y * 0.4 + 92, "Wynik zapisany – zobacz w menu: Statystyki", 13, Color("b0b0b8"))
 		var again := "[R] Spróbuj ponownie" if game.net.is_host() else "Host może zacząć od nowa"
 		_text_c(cx, vs.y * 0.4 + 68, again + "    [M] Menu", 16, Color("e3c26b"))
 	elif hud.menu_open and not hud.is_shop_open():
@@ -140,6 +143,41 @@ func _draw() -> void:
 func _fmt(t: float) -> String:
 	var s := int(ceil(maxf(t, 0.0)))
 	return "%d:%02d" % [s / 60, s % 60]
+
+
+## Bronie gracza: klawisz, nazwa i poziom; ta w ręku na złoto, podkreślona.
+func _weapon_bar(p: Player, pos: Vector2) -> void:
+	const ROMAN := ["I", "II", "III", "IV", "V"]
+	var x := pos.x
+	for i in p.weapons.size():
+		var w: Dictionary = p.weapons[i]
+		var s := "%d %s %s" % [i + 1, Weapons.name_of(w["id"]), ROMAN[clampi(w["level"], 1, 5) - 1]]
+		var on := i == p.active
+		var col := Color("e3c26b") if on else Color("8a8a94")
+		_text(Vector2(x, pos.y), s, 12, col)
+		var wd := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		if on:
+			draw_rect(Rect2(x, pos.y + 3, wd, 2), col)
+		x += wd + 10.0
+
+
+## Celownik w miejscu kursora (kursor systemowy jest wtedy ukryty – patrz Hud).
+## Łuk wokół pokazuje przeładowanie broni w ręku; czerwony = broń palna bez naboi.
+func _crosshair(p: Player) -> void:
+	if Input.mouse_mode != Input.MOUSE_MODE_HIDDEN or p.weapons.is_empty():
+		return
+	var m := get_local_mouse_position()
+	var w: Dictionary = p.weapons[p.active]
+	var s := Weapons.stats(w["id"], w["level"])
+	var empty: bool = s["type"] == "gun" and Game.inst.ammo <= 0
+	var col := Color("ff5a5a") if empty else Color(1, 1, 1, 0.92)
+	for d: Vector2 in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
+		draw_line(m + d * 5.0, m + d * 13.0, Color(0, 0, 0, 0.75), 4.0)
+		draw_line(m + d * 5.0, m + d * 13.0, col, 2.0)
+	draw_rect(Rect2(m - Vector2.ONE, Vector2(2, 2)), col)
+	var ready := 1.0 - clampf(float(w["cd"]) / maxf(0.01, s["interval"] * p.rate_mult), 0.0, 1.0)
+	if ready < 1.0:
+		draw_arc(m, 17.0, -PI * 0.5, -PI * 0.5 + TAU * ready, 24, Color(col, 0.75), 2.0)
 
 
 func _panel(r: Rect2) -> void:
@@ -177,3 +215,7 @@ func _icon(kind: String, at: Vector2) -> void:
 			draw_rect(Rect2(0, -3, 1, 4), Color("d02c2c"))
 			draw_rect(Rect2(-1, -2, 3, 2), Color("d02c2c"))
 	draw_set_transform(Vector2.ZERO)
+
+
+func _tag(p: Player) -> String:
+	return p.nick if p.nick != "" else "G%d" % (p.slot + 1)

@@ -15,8 +15,14 @@ const DIRS8: Array[Vector2i] = [
 	Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1),
 ]
 
-var w: int = HouseLayout.MAP_W
-var h: int = HouseLayout.MAP_H
+var w := 0
+var h := 0
+## Klucz układu z HouseLayout (maly, sredni, duzy, stodola_mala, stodola_duza).
+var layout := ""
+var barn := false
+var floor_names: Array = []
+## Dla każdego piętra: [{"rect": Rect2i, "up": bool}] – zwarte grupy kafli schodów/drabin.
+var stair_groups: Array = []
 var floor_count := 0
 var house_rect := Rect2i()
 var grids: Array[PackedByteArray] = []
@@ -35,12 +41,21 @@ var _views: Array[FloorView] = []
 var _overlays: Array[FloorOverlay] = []
 
 
-func build() -> void:
-	var rows0: Array = HouseLayout.FLOORS[0]
-	house_rect = Rect2i(HouseLayout.HOUSE_OFFSET, Vector2i((rows0[0] as String).length(), rows0.size()))
-	floor_count = HouseLayout.FLOORS.size()
+func build(layout_key: String) -> void:
+	layout = layout_key
+	barn = HouseLayout.is_barn(layout)
+	floor_names = HouseLayout.floor_names(layout)
+	var fl := HouseLayout.floors(layout)
+	var rows0: Array = fl[0]
+	var hs := Vector2i((rows0[0] as String).length(), rows0.size())
+	house_rect = Rect2i(Vector2i(HouseLayout.YARD, HouseLayout.YARD), hs)
+	w = hs.x + HouseLayout.YARD * 2
+	h = hs.y + HouseLayout.YARD * 2
+	floor_count = fl.size()
 	for f in floor_count:
-		_parse_floor(f, HouseLayout.FLOORS[f])
+		_parse_floor(f, fl[f])
+	for f in floor_count:
+		stair_groups.append(_find_stair_groups(f))
 	_find_entrances()
 	for f in floor_count:
 		_build_collision(f)
@@ -53,6 +68,10 @@ func build() -> void:
 		overlay.setup(self, f)
 		add_child(overlay)
 		_overlays.append(overlay)
+	var marker := StairsMarker.new()
+	marker.name = "StairsMarker"
+	marker.house = self
+	add_child(marker)
 	set_view_floor(0)
 	queue_redraw()
 
@@ -351,6 +370,9 @@ func _draw() -> void:
 				draw_rect(Rect2(r.position + Vector2(17, 19 + n % 7), Vector2(6, 3)), path_dark)
 				draw_rect(Rect2(r.position + Vector2(11, 3 + n % 10), Vector2(4, 2)), path_light)
 				continue
+			if barn and _is_field(Vector2i(x, y)):
+				_draw_field(r, Vector2i(x, y), n)
+				continue
 			if n % 3 == 0:
 				draw_rect(r, grass2)
 			if n % 4 == 0:
@@ -373,6 +395,8 @@ func _draw() -> void:
 		for py in [6.0, size.y - 18.0]:
 			draw_rect(Rect2(x + 12, py - 1, 6, 12), fence_dark)
 			draw_rect(Rect2(x + 13, py, 4, 10), fence)
+	if barn:
+		_draw_farm_props()
 	# cień domu
 	var hr := Rect2(Vector2(house_rect.position * TILE), Vector2(house_rect.size * TILE))
 	draw_rect(Rect2(hr.position + Vector2(8, hr.size.y), Vector2(hr.size.x, 8)), Color(0, 0, 0, 0.25))
@@ -405,3 +429,109 @@ func _path_tiles() -> Dictionary:
 			out[c] = true
 			c += d
 	return out
+
+
+# --- schody ----------------------------------------------------------------------
+
+## Zwarte grupy kafli schodów na piętrze; up = prowadzą w górę (na wyższym piętrze są te same kafle).
+func _find_stair_groups(f: int) -> Array:
+	var out := []
+	var seen := {}
+	for c: Vector2i in stairs_tiles[f]:
+		if seen.has(c):
+			continue
+		var r := Rect2i(c, Vector2i.ONE)
+		var q: Array[Vector2i] = [c]
+		seen[c] = true
+		while not q.is_empty():
+			var t: Vector2i = q.pop_back()
+			r = r.merge(Rect2i(t, Vector2i.ONE))
+			for d in DIRS:
+				var n := t + d
+				if not seen.has(n) and tile(f, n) == T.STAIRS:
+					seen[n] = true
+					q.append(n)
+		var up := f + 1 < floor_count and (stairs_tiles[f + 1] as Array).has(c)
+		out.append({"rect": r, "up": up})
+	return out
+
+
+## Nazwa piętra, na które prowadzą schody z piętra f (w górę albo w dół).
+func stairs_target_name(f: int, up: bool) -> String:
+	return floor_names[clampi(f + 1 if up else f - 1, 0, floor_names.size() - 1)]
+
+
+# --- farma wokół stodoły (tylko wygląd, bez kolizji) ---------------------------------
+
+## Pole uprawne: z dala od stodoły i płotu, podzielone na działki ścieżkami z trawy.
+func _is_field(c: Vector2i) -> bool:
+	if house_rect.grow(3).has_point(c):
+		return false
+	if c.x < 2 or c.y < 2 or c.x > w - 3 or c.y > h - 3:
+		return false
+	return (c.x - 2) % 9 != 8 and (c.y - 2) % 7 != 6
+
+
+func _draw_field(r: Rect2, c: Vector2i, n: int) -> void:
+	var soil := Color("6b4a2e")
+	draw_rect(r, soil)
+	draw_rect(Rect2(r.position.x, r.position.y + 9, 32, 2), soil.darkened(0.25))
+	draw_rect(Rect2(r.position.x, r.position.y + 25, 32, 2), soil.darkened(0.25))
+	var plot := Vector2i((c.x - 2) / 9, (c.y - 2) / 7)
+	match absi(hash(plot)) % 4:
+		0: # pszenica
+			for i in 5:
+				var x := r.position.x + 3 + i * 6
+				for row in [4.0, 20.0]:
+					draw_rect(Rect2(x, r.position.y + row, 1, 7), Color("b8953a"))
+					draw_rect(Rect2(x - 1, r.position.y + row - 1, 3, 3), Color("e8c860"))
+		1: # kapusta
+			for p in [Vector2(9, 8), Vector2(24, 24)]:
+				draw_circle(r.position + p, 5.0, HumanoidArt.OUTLINE)
+				draw_circle(r.position + p, 4.0, Color("5f9a3a"))
+				draw_circle(r.position + p + Vector2(-1, -1), 2.0, Color("8fcf65"))
+		2: # dynie
+			if n % 2 == 0:
+				var p := r.position + Vector2(8 + n % 10, 12)
+				draw_rect(Rect2(p - Vector2(1, 1), Vector2(12, 9)), HumanoidArt.OUTLINE)
+				draw_rect(Rect2(p, Vector2(10, 7)), Color("e07a2f"))
+				draw_rect(Rect2(p + Vector2(4, 0), Vector2(1, 7)), Color("b85a1f"))
+				draw_rect(Rect2(p + Vector2(4, -3), Vector2(2, 3)), Color("4f8a33"))
+			draw_rect(Rect2(r.position + Vector2(2, 27), Vector2(10, 2)), Color("4f8a33"))
+		_: # kukurydza
+			for i in 3:
+				var x := r.position.x + 5 + i * 10
+				draw_rect(Rect2(x - 1, r.position.y + 2, 4, 26), HumanoidArt.OUTLINE)
+				draw_rect(Rect2(x, r.position.y + 3, 2, 24), Color("4f8a33"))
+				draw_rect(Rect2(x + 2, r.position.y + 10, 3, 6), Color("e8c860"))
+				draw_rect(Rect2(x - 3, r.position.y + 14, 3, 2), Color("6aa847"))
+
+
+## Stogi siana i traktor przy stodole.
+func _draw_farm_props() -> void:
+	var hr := Rect2(Vector2(house_rect.position * TILE), Vector2(house_rect.size * TILE))
+	for p in [hr.position + Vector2(-56, hr.size.y + 40), hr.position + Vector2(-80, hr.size.y + 20),
+			Vector2(hr.end.x + 60, hr.position.y - 40)]:
+		draw_circle(p + Vector2(4, 6), 22.0, Color(0, 0, 0, 0.25))
+		draw_circle(p, 22.0, HumanoidArt.OUTLINE)
+		draw_circle(p, 20.0, Color("c9a23f"))
+		draw_circle(p + Vector2(-5, -6), 11.0, Color("e0bd58"))
+		for i in 6:
+			var a := i * 1.05
+			draw_line(p + Vector2.from_angle(a) * 6.0, p + Vector2.from_angle(a + 0.3) * 17.0, Color("a8842e"), 1.0)
+	# traktor
+	var t := Vector2(hr.end.x + 40, hr.end.y + 30)
+	draw_rect(Rect2(t + Vector2(-4, 22), Vector2(70, 8)), Color(0, 0, 0, 0.25))
+	draw_rect(Rect2(t + Vector2(10, -2), Vector2(44, 22)).grow(1.0), HumanoidArt.OUTLINE)
+	draw_rect(Rect2(t + Vector2(10, -2), Vector2(44, 22)), Color("3f8a3a"))
+	draw_rect(Rect2(t + Vector2(10, -2), Vector2(44, 4)), Color("5fb050"))
+	draw_rect(Rect2(t + Vector2(14, -18), Vector2(20, 18)).grow(1.0), HumanoidArt.OUTLINE)
+	draw_rect(Rect2(t + Vector2(14, -18), Vector2(20, 18)), Color("3f8a3a"))
+	draw_rect(Rect2(t + Vector2(17, -15), Vector2(14, 9)), Color("8fd3ff"))
+	draw_rect(Rect2(t + Vector2(46, -12), Vector2(3, 10)), HumanoidArt.OUTLINE)
+	draw_circle(t + Vector2(22, 20), 13.0, HumanoidArt.OUTLINE)
+	draw_circle(t + Vector2(22, 20), 10.0, Color("2a2630"))
+	draw_circle(t + Vector2(22, 20), 4.0, Color("e3c26b"))
+	draw_circle(t + Vector2(52, 23), 8.0, HumanoidArt.OUTLINE)
+	draw_circle(t + Vector2(52, 23), 6.0, Color("2a2630"))
+	draw_circle(t + Vector2(52, 23), 2.0, Color("e3c26b"))

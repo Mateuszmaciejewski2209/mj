@@ -1,8 +1,8 @@
 class_name ShopPanel
 extends Control
-## Okno sklepikarza: 4 losowe oferty za złom, odświeżanie oferty, gra jest wtedy zapauzowana.
+## Okno sklepikarza: 5 ofert za złom (w tym bronie i ich ulepszenia), odświeżanie oferty, gra jest wtedy zapauzowana.
 
-const CARD_COUNT := 4
+const CARD_COUNT := 5
 
 var _offers: Array[Dictionary] = []
 var _sold: Array[bool] = []
@@ -46,10 +46,10 @@ func _ready() -> void:
 		card.add_child(cv)
 		var name_l := _label("", 16, Color.WHITE)
 		name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		name_l.custom_minimum_size = Vector2(164, 0)
+		name_l.custom_minimum_size = Vector2(150, 0)
 		var desc_l := _label("", 14, Color("c8c0d0"))
 		desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc_l.custom_minimum_size = Vector2(164, 52)
+		desc_l.custom_minimum_size = Vector2(150, 70)
 		var price_l := _label("", 16, Color("ffd45a"))
 		var btn := _button("Kup [%d]" % (i + 1))
 		btn.pressed.connect(_buy.bind(i))

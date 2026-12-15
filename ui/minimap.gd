@@ -64,7 +64,10 @@ func _draw() -> void:
 			col = Color.RED if blink else Color.BLACK
 		var mp := Vector2(e.tile - _region.position) * SCALE
 		draw_rect(Rect2(mp - Vector2(1, 1), Vector2(5, 5)), col)
+	# w nocy wrogów nie widać na mapie – tylko alarmy przy wejściach
 	for en: Enemy in game.enemies_root.get_children():
+		if game.night.is_night():
+			break
 		var a := 1.0 if (en.outside or en.lvl == house.view_floor) else 0.35
 		draw_rect(Rect2(_to_map(en.position) - Vector2(1.5, 1.5), Vector2(3, 3)), Color(1, 0.2, 0.2, a))
 	if game.shopkeeper.present:

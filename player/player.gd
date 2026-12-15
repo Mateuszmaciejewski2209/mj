@@ -1,7 +1,8 @@
 class_name Player
 extends CharacterBody2D
-## Gracz: ruch WASD, automatyczne strzelanie do najbliższego widocznego wroga,
-## interakcje pod E (barykady, schowki, schody, sklep), apteczka pod Q.
+## Gracz: ruch WASD, celowanie myszą (tam świeci latarka), atak bronią w ręku: LPM albo spacja,
+## przytrzymanie = seria; broń 1–3 albo kółko. Interakcje pod E (barykady, schowki, schody, sklep),
+## apteczka pod Q. Każdy zaczyna z pistoletem, resztę broni kupuje u sklepikarza.
 
 const RADIUS := 10.0
 const PALETTE := {
@@ -22,15 +23,25 @@ var lvl := 0
 var max_hp := 100.0
 var hp := 100.0
 var speed := 160.0
-var damage := 10.0
-var fire_interval := 0.5
-var shoot_range := 340.0
-var bullet_speed := 600.0
-var pierce := 0
-var projectiles := 1
+## Bronie: [{id, level, cd}] – wszystkie atakują same (statystyki w Weapons).
+var weapons: Array[Dictionary] = []
+## Bonusy ze sklepu i znalezisk, wspólne dla wszystkich broni.
+var damage_mult := 1.0
+var rate_mult := 1.0
+var range_mult := 1.0
+var pierce_bonus := 0
+var count_bonus := 0
+## Wygląd i nick (z Profile; w coopie przychodzą od innych graczy).
+var look: Dictionary = {}
+var nick := ""
 var barricade_mult := 1.0
 var work_speed := 1.0
 var magnet := 60.0
+## Latarka: szerokość stożka (rad), zasięg (px) i krąg światła wokół gracza (px).
+var light_angle := deg_to_rad(45.0)
+var light_range := 256.0
+var light_aura := 44.0
+var light_dir := Vector2.DOWN
 
 var facing := Vector2.DOWN
 var aim_dir := Vector2.DOWN
@@ -38,9 +49,11 @@ var interact: Dictionary = {}
 var hold_progress := 0.0
 var dead := false
 
-var _target: Enemy = null
-var _retarget_cd := 0.0
-var _fire_cd := 0.0
+## Indeks broni w ręku (weapons).
+var active := 0
+var _attack_buf := 0.0
+var _no_ammo_t := 0.0
+var _attack_block := false
 var _iframes := 0.0
 var _muzzle := 0.0
 var _hold_obj: Variant = null
@@ -50,12 +63,30 @@ var _shake := 0.0
 var _camera: Camera2D
 var _net_pos := Vector2.ZERO
 var _net_moving := false
+var _net_light_dir := Vector2.DOWN
+## Broń w ręku (pierwsza z listy); u innych graczy przychodzi przez sieć.
+var _held := "pistol"
+var _swing_t := 0.0
+var _swing_dir := Vector2.RIGHT
+var _swing_arc := 0.0
+var _swing_reach := 0.0
+var _swing_weapon := ""
+
+const SWING_TIME := 0.18
 
 
 func _ready() -> void:
-	palette = PALETTE.duplicate()
-	palette["shirt"] = SLOT_SHIRTS[slot % SLOT_SHIRTS.size()]
-	palette["hair"] = SLOT_HAIR[slot % SLOT_HAIR.size()]
+	# nad ciemnością nocy (Night, z 45): postać zawsze dobrze widać, też przy ścianie,
+	# gdzie światło latarki nie sięga głowy; ślady cięć (47) i napisy (50) są wyżej
+	z_index = 46
+	if look.is_empty():
+		palette = PALETTE.duplicate()
+		palette["shirt"] = SLOT_SHIRTS[slot % SLOT_SHIRTS.size()]
+		palette["hair"] = SLOT_HAIR[slot % SLOT_HAIR.size()]
+	else:
+		set_look(look)
+	if weapons.is_empty():
+		add_weapon("pistol")
 	motion_mode = CharacterBody2D.MOTION_MODE_FLOATING
 	collision_layer = 0
 	_net_pos = position
@@ -97,7 +128,11 @@ func _physics_process(delta: float) -> void:
 	_iframes = maxf(0.0, _iframes - delta)
 	_muzzle = maxf(0.0, _muzzle - delta)
 	_check_enemy_contact()
-	_update_shooting(delta)
+	if not busy:
+		var to_mouse := get_global_mouse_position() - global_position
+		if to_mouse.length() > 4.0:
+			light_dir = to_mouse.normalized()
+	_update_weapons(delta, busy)
 	if busy:
 		interact = {}
 		_reset_hold()
@@ -124,12 +159,16 @@ func _check_enemy_contact() -> void:
 func pack_state() -> PackedFloat32Array:
 	return PackedFloat32Array([global_position.x, global_position.y, lvl, aim_dir.x, aim_dir.y,
 		facing.x, facing.y, 1.0 if velocity.length() > 1.0 else 0.0, hp, max_hp,
-		1.0 if dead else 0.0, magnet, _muzzle])
+		1.0 if dead else 0.0, magnet, _muzzle, light_dir.x, light_dir.y, light_angle, light_range, light_aura,
+		Weapons.IDS.find(_held_weapon())])
 
 
 func apply_state(d: PackedFloat32Array) -> void:
-	if d.size() < 13:
+	if d.size() < 19:
 		return
+	var wi := int(d[18])
+	if wi >= 0 and wi < Weapons.IDS.size():
+		_held = Weapons.IDS[wi]
 	var pos := Vector2(d[0], d[1])
 	var new_lvl := int(d[2])
 	if new_lvl != lvl or position.distance_to(pos) > 128.0:
@@ -147,15 +186,23 @@ func apply_state(d: PackedFloat32Array) -> void:
 	magnet = d[11]
 	if d[12] > 0.0:
 		_muzzle = d[12]
+	var ld := Vector2(d[13], d[14])
+	if ld.length() > 0.5:
+		_net_light_dir = ld.normalized()
+	light_angle = d[15]
+	light_range = d[16]
+	light_aura = d[17]
 
 
 func _remote_process(delta: float) -> void:
 	position = position.lerp(_net_pos, 1.0 - exp(-14.0 * delta))
+	light_dir = light_dir.slerp(_net_light_dir, 1.0 - exp(-14.0 * delta))
 	velocity = facing * speed if _net_moving else Vector2.ZERO
 	if _net_moving:
 		_walk_t += delta
 	_iframes = maxf(0.0, _iframes - delta)
 	_muzzle = maxf(0.0, _muzzle - delta)
+	_swing_t = maxf(0.0, _swing_t - delta)
 	var house := Game.inst.house
 	visible = lvl == house.view_floor or (lvl == 0 and house.is_outside(position))
 	modulate.a = 0.4 if dead else 1.0
@@ -170,59 +217,165 @@ func revive(amount: float) -> void:
 	Game.inst.popup_text(global_position + Vector2(0, -36), "Wracasz do gry!", Color("7dff8a"))
 
 
-# --- strzelanie ----------------------------------------------------------------
+# --- bronie --------------------------------------------------------------------
 
-func _update_shooting(delta: float) -> void:
-	_fire_cd -= delta
-	_retarget_cd -= delta
-	if not is_instance_valid(_target):
-		_target = null
-	if _retarget_cd <= 0.0 or not _is_valid_target(_target):
-		_retarget_cd = 0.15
-		_target = _find_target()
-	if _target == null:
+func has_weapon(id: String) -> bool:
+	for w in weapons:
+		if w["id"] == id:
+			return true
+	return false
+
+
+## Nowa broń (od razu w ręku) albo poziom wyżej, jeśli już ją mamy.
+func add_weapon(id: String) -> void:
+	for w in weapons:
+		if w["id"] == id:
+			w["level"] = mini(w["level"] + 1, Weapons.MAX_LEVEL)
+			return
+	if weapons.size() < Weapons.MAX_SLOTS:
+		weapons.append({"id": id, "level": 1, "cd": 0.0})
+		active = weapons.size() - 1
+
+
+func _held_weapon() -> String:
+	if _swing_t > 0.0 and _swing_weapon != "":
+		return _swing_weapon
+	if not is_local:
+		return _held
+	return weapons[active]["id"] if active < weapons.size() else _held
+
+
+## Wybór broni: klawisze 1–3 albo kółko myszy.
+func select_weapon(i: int) -> void:
+	if i >= 0 and i < weapons.size():
+		active = i
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_local or dead or weapons.size() < 2:
 		return
-	aim_dir = (_target.position - global_position).normalized()
 	var game := Game.inst
-	if _fire_cd > 0.0 or game.ammo <= 0:
+	if game.hud.is_shop_open() or game.hud.menu_open:
 		return
-	_fire_cd = fire_interval
+	var mb := event as InputEventMouseButton
+	if mb != null and mb.pressed:
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			select_weapon(posmod(active - 1, weapons.size()))
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			select_weapon(posmod(active + 1, weapons.size()))
+
+
+## Atak ręczny: celujesz myszą (tam też świeci latarka), atakujesz spacją albo lewym
+## przyciskiem myszy; przytrzymanie = atak ciągły w tempie broni. Amunicja jest ograniczona,
+## więc to gracz decyduje, kiedy strzelać.
+func _update_weapons(delta: float, busy: bool) -> void:
+	_swing_t = maxf(0.0, _swing_t - delta)
+	_attack_buf = maxf(0.0, _attack_buf - delta)
+	_no_ammo_t = maxf(0.0, _no_ammo_t - delta)
+	for w in weapons:
+		w["cd"] = maxf(0.0, w["cd"] - delta)
+	aim_dir = light_dir
+	if busy or weapons.is_empty():
+		# klik, który zamknął sklep czy menu, nie strzela – trzeba puścić i nacisnąć znowu
+		_attack_block = true
+		_attack_buf = 0.0
+		return
+	if _attack_block:
+		if Input.is_action_pressed("attack"):
+			return
+		_attack_block = false
+	for i in Weapons.MAX_SLOTS:
+		if Input.is_action_just_pressed("weapon_%d" % (i + 1)):
+			select_weapon(i)
+	if Input.is_action_just_pressed("attack"):
+		_attack_buf = 0.2
+	if not (Input.is_action_pressed("attack") or _attack_buf > 0.0):
+		return
+	var w: Dictionary = weapons[active]
+	if w["cd"] > 0.0:
+		return
+	var s := Weapons.stats(w["id"], w["level"])
+	var attacked := _swing(w["id"], s) if s["type"] == "melee" else _fire(w["id"], s)
+	if attacked:
+		w["cd"] = s["interval"] * rate_mult
+		_attack_buf = 0.0
+
+
+func _fire(id: String, s: Dictionary) -> bool:
+	var game := Game.inst
+	if game.ammo <= 0:
+		if _no_ammo_t <= 0.0:
+			_no_ammo_t = 1.2
+			game.popup_text(global_position + Vector2(0, -40), "Brak naboi!", Color("ff8a6a"))
+		return false
 	game.use_ammo(1)
 	_muzzle = 0.06
-	var life := shoot_range / bullet_speed * 1.15
-	var shot := PackedFloat32Array([global_position.x, global_position.y, lvl, bullet_speed, life])
-	for i in projectiles:
-		var d := aim_dir.rotated((i - (projectiles - 1) * 0.5) * 0.16)
-		game.bullets.spawn(global_position + d * 8.0, d * bullet_speed, damage, lvl, pierce, life)
+	var reach: float = s["range"] * range_mult
+	var speed_px: float = s["speed"]
+	var life := reach / speed_px
+	var count: int = s["count"] + count_bonus
+	var spread: float = maxf(s["spread"], 0.12) if count > 1 else 0.0
+	var dir := aim_dir
+	var shot := PackedFloat32Array([global_position.x, global_position.y, lvl, speed_px, life])
+	for i in count:
+		var d := dir.rotated((i - (count - 1) * 0.5) * spread)
+		game.bullets.spawn(global_position + d * 8.0, d * speed_px, s["dmg"] * damage_mult, lvl,
+			s["pierce"] + pierce_bonus, life, true, global_position, id)
 		shot.append(d.x)
 		shot.append(d.y)
 	game.net.send_shot(shot)
+	return true
 
 
-func _is_valid_target(e: Enemy) -> bool:
-	if e == null or not e.alive:
-		return false
-	if not (e.outside or e.lvl == lvl):
-		return false
-	return global_position.distance_to(e.position) <= shoot_range * 1.05
-
-
-func _find_target() -> Enemy:
-	var candidates: Array = []
-	var r2 := shoot_range * shoot_range
-	for e: Enemy in Game.inst.enemies_root.get_children():
+## Broń biała: cięcie w stronę kursora; trafia wszystkich w łuku i zasięgu ręki
+## (topór: dookoła). Działa też w ciemności i nie zużywa amunicji.
+func _swing(id: String, s: Dictionary) -> bool:
+	var game := Game.inst
+	var house := game.house
+	var reach: float = s["reach"]
+	var dir := aim_dir
+	var arc := deg_to_rad(s["arc"])
+	for e: Enemy in game.enemies_root.get_children():
 		if not e.alive or not (e.outside or e.lvl == lvl):
 			continue
-		var d2 := global_position.distance_squared_to(e.position)
-		if d2 <= r2:
-			candidates.append([d2, e])
-	candidates.sort_custom(func(a, b): return a[0] < b[0])
-	var house := Game.inst.house
-	for i in mini(candidates.size(), 8):
-		var e: Enemy = candidates[i][1]
-		if house.has_los(lvl, global_position, e.position):
-			return e
-	return null
+		var to := e.position - global_position
+		var d := to.length()
+		if d - e.radius > reach:
+			continue
+		if arc < TAU - 0.01 and d > 1.0 and absf(angle_difference(dir.angle(), to.angle())) > arc * 0.5 + atan2(e.radius, d):
+			continue
+		if not house.has_los(lvl, global_position, e.position):
+			continue
+		var push: Vector2 = (to / d if d > 1.0 else dir) * (float(s["knock"]) / 4.0)
+		e.hit(s["dmg"] * damage_mult, push, -1, id)
+	_swing_t = SWING_TIME
+	_swing_dir = dir
+	_swing_arc = arc
+	_swing_reach = reach
+	_swing_weapon = id
+	game.slash(global_position, lvl, dir.angle(), arc, reach, id, true)
+	return true
+
+
+## Cudze cięcie z coopa (tylko wygląd).
+func show_swing(id: String, angle: float, arc: float, reach: float) -> void:
+	_swing_t = SWING_TIME
+	_swing_dir = Vector2.from_angle(angle)
+	_swing_arc = arc
+	_swing_reach = reach
+	_swing_weapon = id
+
+
+## Czy punkt (z promieniem r) jest w stożku latarki (bez sprawdzania ścian).
+func in_flashlight(p: Vector2, r := 0.0) -> bool:
+	var to := p - global_position
+	var d := to.length()
+	if d > light_range + r:
+		return false
+	if d < 1.0:
+		return true
+	var half := light_angle * 0.5 + atan2(r, d)
+	return absf(angle_difference(light_dir.angle(), to.angle())) <= half
 
 
 # --- interakcje ----------------------------------------------------------------
@@ -321,9 +474,8 @@ func _do_interaction(info: Dictionary) -> void:
 func change_floor(n: int) -> void:
 	lvl = n
 	collision_mask = 1 << n
-	_target = null
 	Game.inst.house.set_view_floor(n)
-	Game.inst.popup_text(global_position + Vector2(0, -36), HouseLayout.FLOOR_NAMES[n], Color("d6f1ff"))
+	Game.inst.popup_text(global_position + Vector2(0, -36), Game.inst.house.floor_names[n], Color("d6f1ff"))
 
 
 # --- zdrowie -----------------------------------------------------------------
@@ -367,6 +519,14 @@ func _update_shake(delta: float) -> void:
 
 # --- rysowanie (placeholder pixel art) ----------------------------------------
 
+## Wygląd z kreatora (Profile) – kolory, typy ubrań i fryzury, nick.
+func set_look(new_look: Dictionary) -> void:
+	look = new_look
+	palette = Profile.palette(look)
+	nick = str(look.get("name", ""))
+	queue_redraw()
+
+
 func _draw() -> void:
 	var flash := _iframes > 0.4 and int(_iframes * 30.0) % 2 == 0
 	var phase := 0
@@ -374,17 +534,46 @@ func _draw() -> void:
 		phase = 1 if int(_walk_t * 8.0) % 2 == 0 else -1
 	HumanoidArt.draw(self, palette, facing, phase, flash)
 	if Net.online():
-		var tag := "G%d" % (slot + 1)
+		var tag := nick if nick != "" else "G%d" % (slot + 1)
 		var font := ThemeDB.fallback_font
-		draw_string_outline(font, Vector2(-20, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, 4, HumanoidArt.OUTLINE)
-		draw_string(font, Vector2(-20, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, palette["shirt"].lightened(0.35))
-
-	var gun := Vector2(0, -11)
-	draw_line(gun, gun + aim_dir * 15.0, HumanoidArt.OUTLINE, 5.0)
-	draw_line(gun, gun + aim_dir * 14.0, Color("55555f"), 3.0)
-	if _muzzle > 0.0:
-		draw_rect(Rect2(gun + aim_dir * 17.0 - Vector2(3, 3), Vector2(6, 6)), Color("fff1a8"))
-
+		draw_string_outline(font, Vector2(-50, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 100, 12, 4, HumanoidArt.OUTLINE)
+		draw_string(font, Vector2(-50, -50), tag, HORIZONTAL_ALIGNMENT_CENTER, 100, 12, palette["shirt"].lightened(0.35))
+	_draw_weapon()
 	if hold_progress > 0.0:
 		draw_rect(Rect2(-18, -48, 36, 6), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(-16, -46, 32.0 * hold_progress, 2), Color("ffd45a"))
+
+
+func _draw_weapon() -> void:
+	var hand := HumanoidArt.hand(aim_dir)
+	var skin: Color = palette["skin"]
+	var id := _held_weapon()
+	if Weapons.is_melee(id):
+		var dir := aim_dir
+		if _swing_t > 0.0:
+			# ostrze przechodzi przez cały łuk cięcia
+			var t := 1.0 - _swing_t / SWING_TIME
+			dir = Vector2.from_angle(_swing_dir.angle() - _swing_arc * 0.5 + _swing_arc * t)
+		else:
+			dir = Vector2.from_angle(aim_dir.angle() - 0.9)
+		HumanoidArt.draw_melee(self, id, hand, dir)
+		HumanoidArt.draw_fist(self, hand, skin)
+		return
+	var length := 14.0
+	var body := Color("55555f")
+	var width := 3.0
+	match id:
+		"shotgun":
+			length = 18.0
+			body = Color("6b4a2f")
+			width = 4.0
+		"rifle":
+			length = 22.0
+			body = Color("3d4a3a")
+	draw_line(hand, hand + aim_dir * (length + 1.0), HumanoidArt.OUTLINE, width + 2.0)
+	draw_line(hand, hand + aim_dir * length, body, width)
+	HumanoidArt.draw_fist(self, hand, skin)
+	if id == "shotgun":
+		draw_line(hand + aim_dir * 8.0, hand + aim_dir * length, Color("55555f"), 2.0)
+	if _muzzle > 0.0:
+		draw_rect(Rect2(hand + aim_dir * (length + 3.0) - Vector2(3, 3), Vector2(6, 6)), Color("fff1a8"))

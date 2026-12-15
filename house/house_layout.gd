@@ -1,19 +1,240 @@
 class_name HouseLayout
-## Układ domu w ASCII. Każde piętro ma te same wymiary (40 x 26 kafli).
+## Układy lokacji w ASCII (dom albo stodoła), wybierane wg liczby graczy (mniej graczy = mniejsza mapa, mniej wejść):
+##   1 gracz: MALY (24 x 17, 8 wejść)   2 graczy: SREDNI (32 x 21, 12 wejść)
+##   3–4 graczy: DUZY (40 x 26, 16 wejść)
+##   Stodoła: 1–2 graczy STODOLA_MALA (26 x 16, 8 wejść), 3–4 graczy STODOLA_DUZA (34 x 20, 14 wejść)
+## Wszystkie piętra jednego układu mają te same wymiary, a dom stoi na podwórku szerokim
+## na YARD kafli z każdej strony.
 ## Legenda:
 ##   #  ściana            .  podłoga          T  mebel (blokuje ruch, nie pociski)
-##   W  okno              D  drzwi            S  schody (te same kafle na obu piętrach)
+##   W  okno              D  drzwi            S  schody, w stodole drabiny (te same kafle na obu piętrach)
 ##   C  schowek (szafka do przeszukania)      L  luźny przedmiot na podłodze
 ##   P  start gracza      K  miejsce sklepikarza (parter)
 ## Okna i drzwi na parterze można barykadować. Okna na piętrze służą do strzelania.
 
-const MAP_W := 64          # cała mapa (z podwórkiem) w kaflach
-const MAP_H := 50
-const HOUSE_OFFSET := Vector2i(12, 12)
+const YARD := 12
 
-const FLOOR_NAMES := ["Parter", "Piętro"]
+## Lokacje do wyboru w menu (w coopie wybiera host).
+const LOCATIONS := ["dom", "stodola"]
+const LOCATION_NAMES := {"dom": "Dom na przedmieściach", "stodola": "Stodoła na farmie"}
 
-const FLOORS := [
+const NAMES := {"maly": "mały dom", "sredni": "średni dom", "duzy": "duży dom",
+	"stodola_mala": "mała stodoła", "stodola_duza": "duża stodoła"}
+
+
+## Układ dla lokacji i liczby graczy; argument --dom=<klucz z NAMES> wymusza wybór (testy).
+static func pick(location: String, players: int) -> String:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--dom=") and NAMES.has(a.trim_prefix("--dom=")):
+			return a.trim_prefix("--dom=")
+	if location == "stodola":
+		return "stodola_mala" if players <= 2 else "stodola_duza"
+	if players <= 1:
+		return "maly"
+	if players == 2:
+		return "sredni"
+	return "duzy"
+
+
+static func is_barn(layout: String) -> bool:
+	return layout.begins_with("stodola")
+
+
+static func floor_names(layout: String) -> Array:
+	return ["Parter", "Strych"] if is_barn(layout) else ["Parter", "Piętro"]
+
+
+static func floors(layout: String) -> Array:
+	match layout:
+		"maly":
+			return MALY
+		"sredni":
+			return SREDNI
+		"stodola_mala":
+			return STODOLA_MALA
+		"stodola_duza":
+			return STODOLA_DUZA
+	return DUZY
+
+
+## Stodoła: boksy z belami siana (T), drabiny (S) na strych, wielkie wrota po bokach (D).
+const STODOLA_MALA := [
+	[
+		"####W############W########",
+		"#C.....T......T.....T...C#",
+		"#......T..L...T.....T....#",
+		"#..TT..T......T..L..T....#",
+		"#......T......T.....T..C.#",
+		"#........................#",
+		"#S......................S#",
+		"D..........P......K......D",
+		"D........................D",
+		"#S......................S#",
+		"#........................#",
+		"#......T......T.....T....#",
+		"#..L...T..TT..T.....T..L.#",
+		"#......T......T..TT.T....#",
+		"#C.....T.....CT.....TC..C#",
+		"##########W###########W###",
+	],
+	[
+		"####W######W#####W####W###",
+		"#C....TT......TT....TT..C#",
+		"#.....TT...............L.#",
+		"#..L............TT.......#",
+		"#........TTT.....TT......#",
+		"#........TTT.............#",
+		"#S......................S#",
+		"W........................W",
+		"W..........L.............W",
+		"#S......................S#",
+		"#........................#",
+		"#....TT.........TTT......#",
+		"#....TT..L......TTT......#",
+		"#.....................L..#",
+		"#C.........TT........C..C#",
+		"####W#####W######W####W###",
+	],
+]
+
+const STODOLA_DUZA := [
+	[
+		"####W######W#####W#####W#####W####",
+		"#C.....T......T.....T.....T.....C#",
+		"#......T..L...T.....T..L..T......#",
+		"#..TT..T......T..TT.T.....T..TT..#",
+		"#......T......T.....T.....T......#",
+		"#C.....T.....CT.....T....CT.....C#",
+		"#................................#",
+		"#S..............................S#",
+		"#................................#",
+		"D..............P......K..........D",
+		"D................................D",
+		"#................................#",
+		"#S..............................S#",
+		"#................................#",
+		"#......T......T.....T.....T......#",
+		"#..L...T..TT..T.....T..TT.T...L..#",
+		"#......T......T..L..T.....T......#",
+		"#......T......T..TT.T.....T..TT..#",
+		"#C.....T.....CT....CT.....T.....C#",
+		"####W#####W######W#####W######W###",
+	],
+	[
+		"####W######W#####W#####W#####W####",
+		"#C....TT.....TT.....TT....TT....C#",
+		"#.......L........................#",
+		"#..L.........TTT.........TT......#",
+		"#............TTT.........TT...L..#",
+		"#................................#",
+		"#.....TT................TT.......#",
+		"#S..............................S#",
+		"#................................#",
+		"W................L...............W",
+		"W................................W",
+		"#........TT..........TT..........#",
+		"#S..............................S#",
+		"#................................#",
+		"#....TT..L.........TTT...........#",
+		"#....TT............TTT.......L...#",
+		"#................................#",
+		"#.........TT..............TT.....#",
+		"#C..............C...............C#",
+		"####W#####W######W#####W######W###",
+	],
+]
+
+const MALY := [
+	[
+		"####W#########D#########",
+		"#C....C....#C.........C#",
+		"#..........#...........#",
+		"W..TT......#....L......#",
+		"#..TT...L..#.TTT.......#",
+		"#C.........#.TTT......C#",
+		"#####..#########..######",
+		"#.SS...................#",
+		"#.SS........P.......K..D",
+		"W.SS..................C#",
+		"#....L.................#",
+		"####..#########..#######",
+		"#C.......C#C..........C#",
+		"#...L.....#....TTTT....W",
+		"#.........#....TTTT..L.#",
+		"#C.......C#C...........#",
+		"######W##########W######",
+	],
+	[
+		"##W#####W#####W######W##",
+		"#C........C#C.........C#",
+		"#..........#...........#",
+		"W..TTT....L#...L.......W",
+		"#..TTT.....#.....TTT...#",
+		"#C.........#.....TTT..C#",
+		"#####..#########..######",
+		"#.SS...................#",
+		"W.SS..................LW",
+		"#.SS...................#",
+		"#......................#",
+		"####..#########..#######",
+		"#C.......C#C..........C#",
+		"W...L.....#...TTT......W",
+		"#.........#...TTT...L..#",
+		"#C......C.#C..........C#",
+		"####W#######W#####W#####",
+	],
+]
+
+const SREDNI := [
+	[
+		"#####W#########D##########W#####",
+		"#C.......C#C........C#C.......C#",
+		"#.........#..........#.........#",
+		"#..TT....L#...TTTT...#.........#",
+		"W..TT.....#...TTTT...#...L.TT..W",
+		"#C........#.....L....#.....TT..#",
+		"#C........#C........C#C.......C#",
+		"####..#########..########..#####",
+		"#..SS..........................#",
+		"#..SS.........P.........K......#",
+		"W..SS..........................D",
+		"#......L......................C#",
+		"######..#############..#########",
+		"#C...........C#C..............C#",
+		"#.............#................#",
+		"#...L....TT...#....TTTT........#",
+		"W........TT...#....TTTT....L...W",
+		"#.............#................#",
+		"#C............#...........L....#",
+		"#C....C......C#C......C.......C#",
+		"#######W############D######W####",
+	],
+	[
+		"###W####W######W########W###W###",
+		"#C.......C#C........C#C.......C#",
+		"#.........#..........#.........#",
+		"#..TTT....#....L.....#...TTT...#",
+		"W..TTT....#...TTTT...#...TTT...W",
+		"#......L..#...TTTT...#.........#",
+		"#C........#C........C#C.......C#",
+		"####..#########..########..#####",
+		"#..SS..........................#",
+		"#..SS...................L......#",
+		"W..SS..........................W",
+		"#..............................#",
+		"######..#############..#########",
+		"#C...........C#C..............C#",
+		"#.............#................#",
+		"#..TTT....L...#......TTT.......#",
+		"W..TTT........#......TTT.......W",
+		"#.............#..L.............#",
+		"#C............#................#",
+		"#C....C......C#C......C.......C#",
+		"#####W####W########W#######W####",
+	],
+]
+
+const DUZY := [
 	[
 		"###W##D##W#########W############W#######",
 		"#CC.....C..C.#C.........C.#C..........C#",
@@ -71,3 +292,12 @@ const FLOORS := [
 		"####W#####W#########W######W#####W######",
 	],
 ]
+
+
+## Opis mapy do menu, np. "mały dom 24×17 · 8 wejść".
+static func describe(layout: String) -> String:
+	var rows: Array = floors(layout)[0]
+	var ent := 0
+	for r: String in rows:
+		ent += r.count("W") + r.count("D")
+	return "%s %d×%d · %d wejść" % [NAMES[layout], (rows[0] as String).length(), rows.size(), ent]

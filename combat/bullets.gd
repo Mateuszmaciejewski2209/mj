@@ -3,13 +3,22 @@ extends Node2D
 ## Wszystkie pociski w jednym węźle (tanio przy dużej liczbie). Ściany i zamknięte drzwi
 ## zatrzymują pociski, okna i meble nie. Pocisk z piętra trafia tylko wrogów na tym
 ## piętrze albo na zewnątrz domu (strzelanie przez okna z góry).
+##
+## Trafienie liczymy na całym odcinku lotu w danej klatce (nie tylko w punkcie końcowym),
+## a pierwszy odcinek zaczyna się w strzelającym – dlatego trafia się też wroga, który
+## stoi tuż przy graczu albo na nim.
 
 var _list: Array[Dictionary] = []
 
 
+## from: skąd liczyć pierwsze trafienie (pozycja strzelającego); pos: gdzie rysować pocisk.
 ## local = false: cudzy pocisk z coopa (tylko wygląd, obrażenia liczy jego właściciel).
-func spawn(pos: Vector2, vel: Vector2, dmg: float, lvl: int, pierce: int, life: float, local := true) -> void:
-	_list.append({"pos": pos, "prev": pos, "vel": vel, "dmg": dmg, "lvl": lvl, "pierce": pierce, "life": life, "hit": [], "local": local})
+## weapon: id broni (do statystyk zabójstw).
+func spawn(pos: Vector2, vel: Vector2, dmg: float, lvl: int, pierce: int, life: float, local := true,
+		from := Vector2.INF, weapon := "") -> void:
+	var start := pos if from == Vector2.INF else from
+	_list.append({"pos": pos, "prev": start, "seg": start, "vel": vel, "dmg": dmg, "lvl": lvl,
+		"pierce": pierce, "life": life, "hit": [], "local": local, "weapon": weapon})
 
 
 func _physics_process(delta: float) -> void:
@@ -21,14 +30,16 @@ func _physics_process(delta: float) -> void:
 		var b := _list[i]
 		var dead := false
 		b["life"] -= delta
-		var np: Vector2 = b["pos"] + b["vel"] * delta
-		if b["life"] <= 0.0 or house.blocks_bullet(b["lvl"], house.world_to_tile(np)):
-			if b["life"] > 0.0:
-				game.puff(np, Color("d8d0c0"), 2)
+		if b["life"] <= 0.0:
 			dead = true
 		else:
+			var a: Vector2 = b["seg"]
+			var np: Vector2 = b["pos"] + b["vel"] * delta
 			b["prev"] = b["pos"]
 			b["pos"] = np
+			b["seg"] = np
+			# najpierw wrogowie, potem ściana: wróg stojący pod ścianą ma tułów
+			# nad kaflem ściany i inaczej pocisk zatrzymywał się na niej
 			for e: Enemy in enemies:
 				if not e.alive or not (e.outside or e.lvl == b["lvl"]):
 					continue
@@ -36,19 +47,28 @@ func _physics_process(delta: float) -> void:
 				var id := e.get_instance_id()
 				if hits.has(id):
 					continue
-				var rr: float = e.radius + 4.0
-				if np.distance_squared_to(e.position + Vector2(0, -e.radius * 1.2)) <= rr * rr:
+				if hits_body(e, a, np, 4.0):
 					hits.append(id)
 					if b["local"]:
-						e.hit(b["dmg"], (b["vel"] as Vector2).normalized())
+						e.hit(b["dmg"], (b["vel"] as Vector2).normalized(), -1, b["weapon"])
 					if b["pierce"] <= 0:
 						dead = true
 						break
 					b["pierce"] -= 1
+			if not dead and house.blocks_bullet(b["lvl"], house.world_to_tile(np)):
+				game.puff(np, Color("d8d0c0"), 2)
+				dead = true
 		if dead:
 			_list.remove_at(i)
 		i -= 1
 	queue_redraw()
+
+
+## Czy odcinek a-b przechodzi przez ciało wroga (od stóp do piersi) z zapasem pad.
+static func hits_body(e: Enemy, a: Vector2, b: Vector2, pad: float) -> bool:
+	var c := e.position + Vector2(0, -e.radius * 0.6)
+	var rr := e.radius * 1.2 + pad
+	return Geometry2D.get_closest_point_to_segment(c, a, b).distance_squared_to(c) <= rr * rr
 
 
 func clear() -> void:

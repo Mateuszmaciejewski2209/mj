@@ -15,6 +15,8 @@ const STATE_RATE := 20.0
 static var mode: Mode = Mode.SOLO
 static var lobby_name := "dom"
 static var menu_message := ""
+## Lokacja wybrana przez hosta (przychodzi do klientów w menu lobby, zanim ruszy gra).
+static var host_location := ""
 static var inst: Net
 
 var _snap_t := 0.0
@@ -33,7 +35,7 @@ func _ready() -> void:
 	for f in [rpc_snapshot, rpc_phase, rpc_enemy_died, rpc_pickup_spawn, rpc_pickup_fly,
 			rpc_pickup_remove, rpc_stash, rpc_game_over, rpc_restart, rpc_refund_plank, rpc_full_sync,
 			rpc_player_state, rpc_shot, rpc_req_hit, rpc_req_plank, rpc_req_stash, rpc_req_skip,
-			rpc_req_sync]:
+			rpc_req_sync, rpc_look, rpc_swing]:
 		GDSync.expose_func(f)
 	_host = GDSync.get_host()
 	GDSync.client_left.connect(_on_client_left)
@@ -140,9 +142,9 @@ func send_phase(phase: int, wave: int, time_left: float) -> void:
 		GDSync.call_func(rpc_phase, phase, wave, time_left)
 
 
-func send_enemy_died(id: int) -> void:
+func send_enemy_died(id: int, killer: int) -> void:
 	if online():
-		GDSync.call_func(rpc_enemy_died, id)
+		GDSync.call_func(rpc_enemy_died, id, killer)
 
 
 func send_pickup_spawn(p: Pickup) -> void:
@@ -216,9 +218,9 @@ func rpc_phase(phase: int, wave: int, time_left: float) -> void:
 		Game.inst.enter_phase(phase, wave, time_left)
 
 
-func rpc_enemy_died(id: int) -> void:
+func rpc_enemy_died(id: int, killer := -1) -> void:
 	if Game.inst != null and not is_host():
-		Game.inst.remove_puppet(id, true)
+		Game.inst.remove_puppet(id, true, killer)
 
 
 func rpc_pickup_spawn(data: Array) -> void:
@@ -410,3 +412,28 @@ func _apply_entrances(house: House, b: PackedByteArray) -> void:
 		for k in b.decode_u8(o + 2):
 			planks.append(b.decode_u16(o + 3 + k * 2) / 10.0)
 		house.set_entrance_state(e, b.decode_u16(o) / 10.0, planks)
+
+
+# --- wygląd postaci i cięcia bronią białą ------------------------------------------
+
+## Mój wygląd i nick dla innych. Wysyłany po wczytaniu gry i w odpowiedzi na cudzy wygląd
+## (kto wczyta się później, i tak dostanie wygląd wszystkich).
+func send_look(look: Dictionary) -> void:
+	if online():
+		GDSync.call_func(rpc_look, look)
+
+
+func rpc_look(look: Dictionary) -> void:
+	if Game.inst != null:
+		Game.inst.apply_look(GDSync.get_sender_id(), look)
+
+
+## Cięcie: x, y, piętro, kąt, łuk, zasięg, numer broni (Weapons.IDS).
+func send_swing(data: PackedFloat32Array) -> void:
+	if online():
+		_send_fast(rpc_swing, [data])
+
+
+func rpc_swing(data: PackedFloat32Array) -> void:
+	if Game.inst != null and data.size() >= 7:
+		Game.inst.remote_swing(GDSync.get_sender_id(), data)

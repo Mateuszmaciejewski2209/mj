@@ -7,7 +7,7 @@ extends Node2D
 enum Phase { PREP, WAVE, BREAK, OVER }
 
 const PREP_TIME := 60.0
-const BREAK_TIME := 25.0
+const BREAK_TIME := 120.0
 const MAX_ALIVE := 140
 const REVIVE_HP := 0.5
 
@@ -36,6 +36,7 @@ var hud: Hud
 var pickups_root: Node2D
 var enemies_root: Node2D
 var fx_root: Node2D
+var night: Night
 ## Wrogowie i łupy wg identyfikatora sieciowego (ten sam u hosta i klientów).
 var enemy_by_id: Dictionary = {}
 var pickups: Dictionary = {}
@@ -49,6 +50,15 @@ var _next_enemy_id := 1
 var _next_pickup_id := 1
 var _net_left := 0
 
+## Statystyki tej gry (zapis w Stats po zakończeniu).
+var run_time := 0.0
+var run_kills := 0
+var run_bosses := 0
+var run_weapon_kills: Dictionary = {}
+var waves_done := 0
+var run_mode := "solo"
+var _stats_saved := false
+
 
 func _enter_tree() -> void:
 	inst = self
@@ -56,6 +66,7 @@ func _enter_tree() -> void:
 
 func _ready() -> void:
 	randomize()
+	run_mode = ["solo", "LAN", "online"][Net.mode]
 	_setup_input()
 	net = Net.new()
 	net.name = "Net"
@@ -63,7 +74,11 @@ func _ready() -> void:
 	house = House.new()
 	house.name = "House"
 	add_child(house)
-	house.build()
+	# lokacja: w coopie wybór hosta (przyszedł w lobby), solo z ustawień; rozmiar wg liczby graczy
+	var location := Profile.location()
+	if Net.online():
+		location = Net.host_location if Net.host_location != "" else location
+	house.build(HouseLayout.pick(location, net.client_ids().size()))
 	pickups_root = _layer("Pickups")
 	shopkeeper = Shopkeeper.new()
 	shopkeeper.name = "Shopkeeper"
@@ -78,13 +93,17 @@ func _ready() -> void:
 	bullets.name = "Bullets"
 	add_child(bullets)
 	fx_root = _layer("Fx")
+	night = Night.new()
+	night.name = "Night"
+	add_child(night)
 	hud = Hud.new()
 	hud.name = "Hud"
 	add_child(hud)
 	if net.is_host():
 		_spawn_loose_loot(1.0)
-	hud.announce("Masz 60 sekund! Zbieraj i barykaduj.")
+	hud.announce("Masz 60 sekund do zmroku! Zbieraj i barykaduj.")
 	net.request_sync()
+	net.send_look(player.look)
 
 
 func _layer(n: String) -> Node2D:
@@ -102,6 +121,8 @@ func _add_player(id: int, slot: int) -> Player:
 	p.name = "Player%d" % slot
 	var offsets := [0, 1, -1, 2]
 	p.position = house.tile_center(house.player_start_tile + Vector2i(offsets[slot % 4], 0))
+	if p.is_local:
+		p.look = Profile.look().duplicate()
 	add_child(p)
 	players[id] = p
 	if p.is_local:
@@ -109,7 +130,73 @@ func _add_player(id: int, slot: int) -> Player:
 	return p
 
 
+## Coop: wygląd i nick innego gracza. Na pierwszy wygląd od kogoś odsyłamy swój,
+## żeby dostał go też ten, kto wczytał grę później.
+func apply_look(id: int, look: Dictionary) -> void:
+	var p: Player = players.get(id)
+	if p == null or p.is_local:
+		return
+	var first := p.nick == ""
+	p.set_look(Profile.sanitize(look))
+	if first:
+		net.send_look(player.look)
+
+
+## Cięcie bronią białą: ślad na ekranie; własne wysyłamy innym.
+func slash(pos: Vector2, lvl: int, angle: float, arc: float, reach: float, weapon: String, local: bool) -> void:
+	var s := Slash.new()
+	s.position = pos
+	s.lvl = lvl
+	s.angle = angle
+	s.arc = arc
+	s.reach = reach
+	s.color = Color("ffd9a0") if weapon == "axe" else Color("e8f0ff")
+	fx_root.add_child(s)
+	if local:
+		net.send_swing(PackedFloat32Array([pos.x, pos.y, lvl, angle, arc, reach, Weapons.IDS.find(weapon)]))
+
+
+func remote_swing(id: int, d: PackedFloat32Array) -> void:
+	var wi := int(d[6])
+	var weapon: String = Weapons.IDS[wi] if wi >= 0 and wi < Weapons.IDS.size() else "sword"
+	var p: Player = players.get(id)
+	if p != null and not p.is_local:
+		p.show_swing(weapon, d[3], d[4], d[5])
+	slash(Vector2(d[0], d[1]), int(d[2]), d[3], d[4], d[5], weapon, false)
+
+
+# --- statystyki ----------------------------------------------------------------
+
+func _record_kill(e: Enemy) -> void:
+	run_kills += 1
+	var w := e.last_weapon if e.last_weapon != "" else player._held_weapon()
+	run_weapon_kills[w] = int(run_weapon_kills.get(w, 0)) + 1
+
+
+## Zapis gry do statystyk (raz na grę; krótkich prób poniżej 20 s bez fali nie liczymy).
+func save_stats(died: bool) -> void:
+	if _stats_saved or player == null:
+		return
+	if waves_done == 0 and run_time < 20.0:
+		return
+	_stats_saved = true
+	var names := PackedStringArray()
+	for w in player.weapons:
+		names.append("%s %d" % [Weapons.name_of(w["id"]), w["level"]])
+	Stats.record({"date": Time.get_datetime_string_from_system(false, true),
+		"mode": run_mode, "players": players.size(), "wave": waves_done,
+		"kills": run_kills, "team_kills": kills, "time": run_time, "bosses": run_bosses, "died": died,
+		"weapon_kills": run_weapon_kills, "weapons": ", ".join(names), "name": player.nick,
+		"place": HouseLayout.NAMES.get(house.layout, "")})
+
+
+func _exit_tree() -> void:
+	save_stats(false)
+
+
 func _process(delta: float) -> void:
+	if phase != Phase.OVER:
+		run_time += delta
 	if Input.is_action_just_pressed("skip_phase") and not hud.is_shop_open():
 		if net.is_host():
 			skip_phase()
@@ -184,6 +271,7 @@ func enter_phase(p: int, w: int, t: float, show := true) -> void:
 			elif show:
 				hud.announce("FALA %d" % wave)
 		Phase.BREAK:
+			waves_done = maxi(waves_done, wave)
 			shopkeeper.arrive()
 			if player.dead:
 				player.revive(player.max_hp * REVIVE_HP)
@@ -207,6 +295,7 @@ func game_over() -> void:
 	hud.close_shop()
 	if net.is_host():
 		net.send_game_over()
+	save_stats(true)
 	get_tree().paused = true
 
 
@@ -345,14 +434,17 @@ func update_puppet(id: int, kind: String, lvl: int, pos: Vector2, hp: float, att
 	e.net_update(lvl, pos, hp, attacking, face, in_ability)
 
 
-func remove_puppet(id: int, killed: bool) -> void:
+func remove_puppet(id: int, killed: bool, killer := -1) -> void:
 	var e: Enemy = enemy_by_id.get(id)
 	enemy_by_id.erase(id)
 	if e == null or not is_instance_valid(e):
 		return
 	if killed:
 		puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
+		if killer == net.my_id():
+			_record_kill(e)
 		if e.is_boss():
+			run_bosses += 1
 			hud.announce("%s pokonany!" % EnemyTypes.display_name(e.kind))
 	e.queue_free()
 
@@ -360,12 +452,15 @@ func remove_puppet(id: int, killed: bool) -> void:
 func on_enemy_killed(e: Enemy, killer: int) -> void:
 	kills += 1
 	enemy_by_id.erase(e.net_id)
-	net.send_enemy_died(e.net_id)
-	puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
 	if not players.has(killer):
 		var np := nearest_player(e.position, e.lvl)
 		killer = np.net_id if np != null else net.my_id()
+	net.send_enemy_died(e.net_id, killer)
+	if killer == net.my_id():
+		_record_kill(e)
+	puff(e.position + Vector2(0, -e.radius * 1.2), e.color, 12)
 	if e.is_boss():
+		run_bosses += 1
 		_drop_boss_loot(e, killer)
 		return
 	spawn_pickup({"kind": "zlom", "amount": randi_range(e.scrap.x, e.scrap.y)}, e.lvl, e.position, e.position, killer)
@@ -556,6 +651,15 @@ func _setup_input() -> void:
 	_bind("shop_2", [KEY_2])
 	_bind("shop_3", [KEY_3])
 	_bind("shop_4", [KEY_4])
+	_bind("shop_5", [KEY_5])
+	_bind("weapon_1", [KEY_1])
+	_bind("weapon_2", [KEY_2])
+	_bind("weapon_3", [KEY_3])
+	_bind("attack", [KEY_SPACE])
+	if InputMap.action_get_events("attack").size() < 2:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		InputMap.action_add_event("attack", click)
 	_bind("fullscreen", [KEY_F11])
 
 

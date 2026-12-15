@@ -14,6 +14,8 @@ const GOLD := Color("e3c26b")
 const CABINET := Color("8b5a2b")
 const CABINET_LIGHT := Color("a8703a")
 const CABINET_DARK := Color("5e3d1f")
+const BARN_DOOR := Color("9c3328")
+const BARN_TRIM := Color("e8e0d0")
 
 var house: House
 var lvl := 0
@@ -75,6 +77,12 @@ func _draw_entrance(e: Entrance, now: float) -> void:
 				draw_rect(Rect2(p + Vector2(6, 6), Vector2(8, 20)), DOOR_LIGHT)
 				draw_rect(Rect2(p + Vector2(18, 6), Vector2(8, 20)), DOOR_LIGHT)
 			draw_rect(Rect2(p + Vector2(23, 15), Vector2(3, 3)), GOLD)
+			if house.barn:
+				# wrota stodoły: czerwone z białą ramą i krzyżem
+				draw_rect(d, BARN_DOOR)
+				draw_rect(d, BARN_TRIM, false, 2.0)
+				draw_line(d.position + Vector2(2, 2), d.end - Vector2(2, 2), BARN_TRIM, 2.0)
+				draw_line(Vector2(d.position.x + 2, d.end.y - 2), Vector2(d.end.x - 2, d.position.y + 2), BARN_TRIM, 2.0)
 		else:
 			draw_rect(d, HOLE)
 			draw_rect(Rect2(p + Vector2(4, 4), Vector2(4, 7)), DOOR)

@@ -43,6 +43,8 @@ var _net_pos := Vector2.ZERO
 var _doomed_t := 0.0
 ## Umiejętność w toku (zamach do szarży, wypuszczanie roju) – widać ją też u klientów.
 var ability := false
+## Broń, którą lokalny gracz trafił tego wroga ostatnio (do statystyk zabójstw).
+var last_weapon := ""
 
 
 func setup(k: String, wave: int, players := 1) -> void:
@@ -226,14 +228,16 @@ func _try_move(p: Vector2, house: House) -> bool:
 	return false
 
 
-## Trafienie. killer = id gracza, który strzelał (dostaje złom).
-func hit(amount: float, dir: Vector2, killer := -1) -> void:
+## Trafienie. killer = id gracza, który trafił (dostaje złom); dir = kierunek i siła
+## odrzutu (długość 1 = 4 px); weapon = id broni (do statystyk zabójstw).
+func hit(amount: float, dir: Vector2, killer := -1, weapon := "") -> void:
 	if not alive:
 		return
 	var game := Game.inst
 	hp -= amount
 	_flash = 0.1
 	if killer < 0 or killer == game.net.my_id():
+		last_weapon = weapon
 		game.popup_text(position + Vector2(0, -radius * 2.4 - 12.0), str(int(round(amount))), Color("ffd45a"))
 	if puppet:
 		# u klienta: zgłoś hostowi; jeśli wg nas padł, przestań w niego celować
@@ -275,6 +279,15 @@ func _puppet_process(delta: float, house: House) -> void:
 			Game.inst.puff(position + Vector2(face * radius, -radius), Color("b07a3e"), 3)
 	visible = outside or lvl == house.view_floor
 	queue_redraw()
+
+
+## Środki oczu (lokalnie) – te same co w _draw; w nocy świecą z ciemności.
+func eye_points() -> Array[Vector2]:
+	var r := roundf(radius)
+	var top := roundf(-r * 2.4) + roundf(sin(_anim * 10.0) * 1.5)
+	var ey := top + roundf(r * 0.5) + maxf(3.0, roundf(r * 0.4)) * 0.5
+	var ex := roundf(face * r * 0.25)
+	return [Vector2(ex - roundf(r * 0.5), ey), Vector2(ex + roundf(r * 0.5), ey)]
 
 
 func _draw() -> void:

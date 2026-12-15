@@ -64,6 +64,9 @@ func _is_wallish(t: int) -> bool:
 
 
 func _draw_floor(r: Rect2, c: Vector2i) -> void:
+	if house.barn:
+		_draw_barn_floor(r, c)
+		return
 	var base: Color = FLOOR_COLORS[lvl % FLOOR_COLORS.size()]
 	var seam := base.darkened(0.22)
 	var light := base.lightened(0.07)
@@ -80,6 +83,9 @@ func _draw_floor(r: Rect2, c: Vector2i) -> void:
 
 
 func _draw_wall(r: Rect2, c: Vector2i) -> void:
+	if house.barn:
+		_draw_barn_wall(r, c)
+		return
 	draw_rect(r, WALL_TOP)
 	draw_rect(Rect2(r.position + Vector2(0, 1), Vector2(32, 2)), WALL_TOP_LIGHT)
 	# obrysy tam, gdzie ściana się kończy
@@ -124,6 +130,9 @@ func _draw_window(r: Rect2, c: Vector2i) -> void:
 
 
 func _draw_stairs(r: Rect2, c: Vector2i) -> void:
+	if house.barn:
+		_draw_ladder(r, c)
+		return
 	# parter: schody w górę (jaśniej u góry), piętro: w dół (ciemniej u dołu)
 	var going_up := lvl == 0
 	for step in 8:
@@ -137,9 +146,19 @@ func _draw_stairs(r: Rect2, c: Vector2i) -> void:
 	if house.tile(lvl, c + Vector2i.RIGHT) != House.T.STAIRS:
 		draw_rect(Rect2(r.position + Vector2(27, 0), Vector2(5, 32)), OUTLINE)
 		draw_rect(Rect2(r.position + Vector2(28, 0), Vector2(3, 32)), RAIL)
+	# namalowana strzałka kierunku (w górę na parterze, w dół na piętrze)
+	var up := lvl + 1 < house.floor_count and house.tile(lvl + 1, c) == House.T.STAIRS
+	var m := r.get_center()
+	var s := -1.0 if up else 1.0
+	var paint := Color(1, 0.95, 0.75, 0.55)
+	draw_line(m + Vector2(-6, -3 * s), m + Vector2(0, 3 * s), paint, 2.0)
+	draw_line(m + Vector2(6, -3 * s), m + Vector2(0, 3 * s), paint, 2.0)
 
 
 func _draw_table(r: Rect2, c: Vector2i) -> void:
+	if house.barn:
+		_draw_hay(r, c)
+		return
 	var is_t := func(d: Vector2i) -> bool: return house.tile(lvl, c + d) == House.T.TABLE
 	var l := 0 if is_t.call(Vector2i.LEFT) else 2
 	var rt := 0 if is_t.call(Vector2i.RIGHT) else 2
@@ -164,3 +183,110 @@ func _draw_table(r: Rect2, c: Vector2i) -> void:
 			draw_rect(Rect2(body.position.x + 1, body.end.y + 5, 3, 3), TABLE_DARK)
 		if rt > 0:
 			draw_rect(Rect2(body.end.x - 4, body.end.y + 5, 3, 3), TABLE_DARK)
+
+
+# --- stodoła -----------------------------------------------------------------------
+
+const BARN_TOP := Color("4a2a22")
+const BARN_TOP_LIGHT := Color("5e362b")
+const BARN_RED := Color("a8392e")
+const BARN_RED_DARK := Color("86291f")
+const BARN_TRIM := Color("e8e0d0")
+const DIRT := Color("8f7350")
+const STRAW := Color("d9b449")
+const LOFT := Color("9a6f45")
+
+
+func _draw_barn_floor(r: Rect2, c: Vector2i) -> void:
+	var n := absi(hash(c))
+	if lvl == 0:
+		# klepisko: ubita ziemia z rozsypaną słomą
+		draw_rect(r, DIRT if n % 3 else DIRT.lightened(0.04))
+		for i in 4:
+			var k := (n >> (i * 4)) & 0xFFFF
+			var p := r.position + Vector2(k % 26 + 2, (k / 26) % 26 + 2)
+			var horiz := k % 2 == 0
+			draw_rect(Rect2(p, Vector2(6, 1) if horiz else Vector2(1, 5)), STRAW.darkened(0.1 if i % 2 else 0.0))
+		if n % 5 == 0:
+			draw_rect(Rect2(r.position + Vector2(n % 20 + 4, 14), Vector2(3, 2)), DIRT.darkened(0.25))
+		return
+	# strych: szerokie deski
+	draw_rect(r, LOFT)
+	for row in 2:
+		var y := r.position.y + row * 16
+		draw_rect(Rect2(r.position.x, y, 32, 1), LOFT.lightened(0.1))
+		draw_rect(Rect2(r.position.x, y + 15, 32, 1), LOFT.darkened(0.3))
+		var sx := (c.x * 13 + c.y * 5 + row * 17) % 32
+		draw_rect(Rect2(r.position.x + sx, y + 1, 1, 14), LOFT.darkened(0.3))
+	if n % 4 == 0:
+		draw_rect(Rect2(r.position + Vector2(n % 22 + 3, 7), Vector2(6, 1)), STRAW)
+
+
+func _draw_barn_wall(r: Rect2, c: Vector2i) -> void:
+	draw_rect(r, BARN_TOP)
+	draw_rect(Rect2(r.position + Vector2(0, 1), Vector2(32, 2)), BARN_TOP_LIGHT)
+	if not _is_wallish(house.tile(lvl, c + Vector2i.UP)):
+		draw_rect(Rect2(r.position, Vector2(32, 1)), OUTLINE)
+	if not _is_wallish(house.tile(lvl, c + Vector2i.LEFT)):
+		draw_rect(Rect2(r.position, Vector2(1, 32)), OUTLINE)
+	if not _is_wallish(house.tile(lvl, c + Vector2i.RIGHT)):
+		draw_rect(Rect2(r.position + Vector2(31, 0), Vector2(1, 32)), OUTLINE)
+	if _is_floorish(house.tile(lvl, c + Vector2i.DOWN)):
+		# czerwone pionowe deski z białą listwą
+		var f := Rect2(r.position + Vector2(0, FACE_Y), Vector2(32, 32 - FACE_Y))
+		draw_rect(f, BARN_RED)
+		for k in 4:
+			draw_rect(Rect2(f.position + Vector2(k * 8 + 7, 0), Vector2(1, f.size.y)), BARN_RED_DARK)
+		draw_rect(Rect2(f.position, Vector2(32, 2)), BARN_TRIM)
+		draw_rect(Rect2(f.position.x, f.end.y - 3, 32, 3), BARN_RED_DARK)
+
+
+func _draw_hay(r: Rect2, c: Vector2i) -> void:
+	# bela siana; sąsiednie bele tworzą stos
+	var is_t := func(d: Vector2i) -> bool: return house.tile(lvl, c + d) == House.T.TABLE
+	var body := Rect2(r.position + Vector2(1, 3), Vector2(30, 24))
+	if is_t.call(Vector2i.LEFT):
+		body.position.x -= 1
+		body.size.x += 1
+	if is_t.call(Vector2i.RIGHT):
+		body.size.x += 1
+	draw_rect(Rect2(body.position + Vector2(2, body.size.y), Vector2(body.size.x - 2, 4)), Color(0, 0, 0, 0.25))
+	draw_rect(body.grow(1.0), OUTLINE)
+	draw_rect(body, STRAW)
+	draw_rect(Rect2(body.position, Vector2(body.size.x, 6)), STRAW.lightened(0.18))
+	draw_rect(Rect2(body.position.x, body.end.y - 4, body.size.x, 4), STRAW.darkened(0.2))
+	var n := absi(hash(c))
+	for i in 5:
+		var x := body.position.x + 3 + ((n >> (i * 3)) % 24)
+		draw_rect(Rect2(x, body.position.y + 8 + i * 3 % 10, 4, 1), STRAW.darkened(0.25))
+	# sznurki
+	draw_rect(Rect2(body.position.x + 8, body.position.y, 2, body.size.y), Color("8a6a2a"))
+	draw_rect(Rect2(body.end.x - 10, body.position.y, 2, body.size.y), Color("8a6a2a"))
+
+
+func _draw_ladder(r: Rect2, c: Vector2i) -> void:
+	var up := lvl + 1 < house.floor_count and house.tile(lvl + 1, c) == House.T.STAIRS
+	if up:
+		# drabina oparta o strych: wystaje ponad kafel
+		_draw_barn_floor(r, c)
+		var top := r.position.y - 14
+		var bottom := r.end.y - 2
+		draw_rect(Rect2(r.position.x + 7, bottom - 1, 20, 4), Color(0, 0, 0, 0.3))
+		for x in [r.position.x + 7, r.position.x + 22]:
+			draw_rect(Rect2(x - 1, top, 5, bottom - top), OUTLINE)
+			draw_rect(Rect2(x, top, 3, bottom - top), Color("a8784a"))
+		var y := top + 4
+		while y < bottom - 2:
+			draw_rect(Rect2(r.position.x + 9, y - 1, 14, 4), OUTLINE)
+			draw_rect(Rect2(r.position.x + 9, y, 14, 2), Color("c8955a"))
+			y += 7
+	else:
+		# właz w podłodze strychu z końcem drabiny
+		draw_rect(r, LOFT.darkened(0.2))
+		var hole := Rect2(r.position + Vector2(4, 4), Vector2(24, 24))
+		draw_rect(hole.grow(1.0), OUTLINE)
+		draw_rect(hole, Color("1a1410"))
+		for x in [hole.position.x + 4, hole.position.x + 17]:
+			draw_rect(Rect2(x, hole.position.y, 3, hole.size.y), Color("7a5634"))
+		for k in 3:
+			draw_rect(Rect2(hole.position.x + 6, hole.position.y + 4 + k * 8, 12, 2), Color("8f6640"))
