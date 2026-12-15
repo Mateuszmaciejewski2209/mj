@@ -283,12 +283,12 @@ func _puppet_process(delta: float, house: House) -> void:
 
 ## Środki oczu (lokalnie) – te same co w _draw; w nocy świecą z ciemności.
 func eye_points() -> Array[Vector2]:
-	var sprite: String = Sprites.ENEMY.get(kind, "")
+	var sprite := sprite_path()
 	var t := Sprites.tex(sprite)
 	if t:
 		var sz := t.get_size()
 		var bob := roundf(sin(_anim * 10.0) * 1.5)
-		var eye: Vector3 = Sprites.EYES.get(kind, Vector3(0.5, 0.17, 0.08))
+		var eye: Vector3 = Sprites.EYES.get(sprite, Vector3(0.5, 0.12, 0.07))
 		# sprite jest rysowany odbity, gdy wróg patrzy w lewo
 		var cx := (eye.x - 0.5) * sz.x * (1.0 if face >= 0.0 else -1.0)
 		var cy := 4.0 - sz.y + eye.y * sz.y + bob
@@ -345,7 +345,7 @@ func _draw() -> void:
 
 ## Wróg ze sprite'a (orki). Zwraca false, gdy brak grafiki – wtedy rysujemy placeholder.
 func _draw_sprite(_r: float, bob: float, lunge: float) -> bool:
-	var path: String = Sprites.ENEMY.get(kind, "")
+	var path := sprite_path()
 	var t := Sprites.tex(path)
 	if t == null:
 		return false
@@ -367,8 +367,13 @@ func _draw_sprite(_r: float, bob: float, lunge: float) -> bool:
 
 ## Górna krawędź wroga (lokalnie) – do napisów nad głową (boss).
 func sprite_top() -> float:
-	var h := Sprites.height(Sprites.ENEMY.get(kind, ""))
+	var h := Sprites.height(sprite_path())
 	if h > 0.0:
 		return 4.0 - h + roundf(sin(_anim * 10.0) * 1.5)
 	return roundf(-roundf(radius) * 2.4) + roundf(sin(_anim * 10.0) * 1.5)
+
+
+## Sprite tego wroga (wariant orka zależy od net_id, więc w coopie jest wszędzie ten sam).
+func sprite_path() -> String:
+	return Sprites.enemy_path(kind, net_id)
 

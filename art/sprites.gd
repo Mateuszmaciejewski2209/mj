@@ -11,12 +11,25 @@ const ENEMY := {
 	"light": "wrogowie/ork_lekki", "medium": "wrogowie/ork_sredni", "heavy": "wrogowie/ork_ciezki",
 	"brute": "wrogowie/boss_niszczyciel", "brood": "wrogowie/boss_matka_roju",
 }
+## Warianty zwykłych orków: każdy wróg dostaje jeden z nich wg net_id (w coopie wszyscy
+## widzą tego samego). Brakujące pliki są pomijane; gdy nie ma żadnego – sprite z ENEMY.
+const ENEMY_VARIANTS := {
+	"light": ["orki/lekki_lucznik", "orki/lekki_zwiadowca", "orki/lekki_oszczepnik", "orki/lekki_procarz"],
+	"medium": ["orki/sredni_miecz_tarcza", "orki/sredni_topor", "orki/sredni_bulawa", "orki/sredni_wlocznia"],
+	"heavy": ["orki/ciezki_tarcza_mlot", "orki/ciezki_topor", "orki/ciezki_maczuga", "orki/ciezki_tasak"],
+}
 ## Oczy na sprite'ach wrogów (świecą w nocy): (środek x, wysokość y, połowa rozstawu x),
-## ułamki szerokości/wysokości sprite'a, liczone od lewego górnego rogu.
+## ułamki szerokości/wysokości sprite'a, liczone od lewego górnego rogu. Klucz: ścieżka sprite'a.
 const EYES := {
-	"light": Vector3(0.50, 0.07, 0.08), "medium": Vector3(0.52, 0.12, 0.06),
-	"heavy": Vector3(0.48, 0.08, 0.07), "brute": Vector3(0.58, 0.23, 0.04),
-	"brood": Vector3(0.52, 0.19, 0.07),
+	"wrogowie/ork_lekki": Vector3(0.50, 0.07, 0.08), "wrogowie/ork_sredni": Vector3(0.52, 0.12, 0.06),
+	"wrogowie/ork_ciezki": Vector3(0.48, 0.08, 0.07), "wrogowie/boss_niszczyciel": Vector3(0.58, 0.23, 0.04),
+	"wrogowie/boss_matka_roju": Vector3(0.52, 0.19, 0.07),
+	"orki/lekki_lucznik": Vector3(0.58, 0.17, 0.07), "orki/lekki_zwiadowca": Vector3(0.50, 0.20, 0.08),
+	"orki/lekki_oszczepnik": Vector3(0.52, 0.14, 0.08), "orki/lekki_procarz": Vector3(0.50, 0.08, 0.08),
+	"orki/sredni_miecz_tarcza": Vector3(0.43, 0.10, 0.06), "orki/sredni_topor": Vector3(0.52, 0.14, 0.05),
+	"orki/sredni_bulawa": Vector3(0.50, 0.13, 0.08), "orki/sredni_wlocznia": Vector3(0.47, 0.24, 0.05),
+	"orki/ciezki_tarcza_mlot": Vector3(0.48, 0.08, 0.06), "orki/ciezki_topor": Vector3(0.58, 0.37, 0.05),
+	"orki/ciezki_maczuga": Vector3(0.52, 0.07, 0.06), "orki/ciezki_tasak": Vector3(0.35, 0.21, 0.04),
 }
 ## Łupy: rodzaj (Pickup.kind albo id bonusu z Loot.BONUSES) -> sprite.
 const LOOT := {
@@ -32,6 +45,21 @@ const WEAPON := {
 }
 
 static var _cache := {}
+static var _variants := {}
+
+
+## Sprite wroga danego rodzaju; variant_seed (np. net_id) wybiera wariant orka.
+static func enemy_path(kind: String, variant_seed: int) -> String:
+	if not _variants.has(kind):
+		var ok: Array[String] = []
+		for v: String in ENEMY_VARIANTS.get(kind, []):
+			if tex(v):
+				ok.append(v)
+		_variants[kind] = ok
+	var list: Array[String] = _variants[kind]
+	if list.is_empty():
+		return ENEMY.get(kind, "")
+	return list[absi(variant_seed * 7919 + 13) % list.size()]
 
 
 ## Tekstura albo null (wynik zapamiętujemy, także brak pliku).
